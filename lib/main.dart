@@ -1280,14 +1280,28 @@ int globalDinnerCloseMinute = 30;
 String globalLunchOpenedDate = '';
 String globalDinnerOpenedDate = '';
 
+bool wasLunchOpenedToday() {
+  final now = realTime;
+  final todayStr = "${now.year}-${now.month}-${now.day}";
+  return globalLunchOpenedDate == todayStr;
+}
+
+bool wasDinnerOpenedToday() {
+  final now = realTime;
+  final todayStr = "${now.year}-${now.month}-${now.day}";
+  return globalDinnerOpenedDate == todayStr;
+}
+
 bool isPastLunchCloseTime() {
   final now = realTime;
   final todayStr = "${now.year}-${now.month}-${now.day}";
   if (globalLunchOpenedDate.isNotEmpty && globalLunchOpenedDate != todayStr) {
     return true;
   }
-  if (now.hour > globalLunchCloseHour) return true;
-  if (now.hour == globalLunchCloseHour && now.minute >= globalLunchCloseMinute) return true;
+  if (globalLunchOpenedDate == todayStr) {
+    if (now.hour > globalLunchCloseHour) return true;
+    if (now.hour == globalLunchCloseHour && now.minute >= globalLunchCloseMinute) return true;
+  }
   return false;
 }
 
@@ -1297,8 +1311,10 @@ bool isPastDinnerCloseTime() {
   if (globalDinnerOpenedDate.isNotEmpty && globalDinnerOpenedDate != todayStr) {
     return true;
   }
-  if (now.hour > globalDinnerCloseHour) return true;
-  if (now.hour == globalDinnerCloseHour && now.minute >= globalDinnerCloseMinute) return true;
+  if (globalDinnerOpenedDate == todayStr) {
+    if (now.hour > globalDinnerCloseHour) return true;
+    if (now.hour == globalDinnerCloseHour && now.minute >= globalDinnerCloseMinute) return true;
+  }
   return false;
 }
 
@@ -1729,6 +1745,8 @@ class SyncService {
     globalMonthlyPaid.clear();
     globalEntryL = false;
     globalEntryD = false;
+    globalLunchOpenedDate = '';
+    globalDinnerOpenedDate = '';
     _switchCooldown = false;
     globalComplaintWindowConfig = ComplaintWindowConfig(isOpen: true, maxPerMonth: 2);
     await _firebaseSub?.cancel();
@@ -2453,12 +2471,10 @@ class SyncService {
       final todayStr = "${now.year}-${now.month}-${now.day}";
       
       bool isPastLunch = (lunchOpenedDate.isNotEmpty && lunchOpenedDate != todayStr) ||
-          (now.hour > lunchHour) ||
-          (now.hour == lunchHour && now.minute >= lunchMinute);
+          (lunchOpenedDate == todayStr && ((now.hour > lunchHour) || (now.hour == lunchHour && now.minute >= lunchMinute)));
           
       bool isPastDinner = (dinnerOpenedDate.isNotEmpty && dinnerOpenedDate != todayStr) ||
-          (now.hour > dinnerHour) ||
-          (now.hour == dinnerHour && now.minute >= dinnerMinute);
+          (dinnerOpenedDate == todayStr && ((now.hour > dinnerHour) || (now.hour == dinnerHour && now.minute >= dinnerMinute)));
       
       final lunchKey = "${hostel}_l_$todayStr";
       final dinnerKey = "${hostel}_d_$todayStr";
@@ -2471,7 +2487,8 @@ class SyncService {
         if (hostel == globalHostelMode) {
           globalEntryL = false;
         }
-        if (!_processedAbsentMeals.contains(lunchKey)) {
+        // ONLY mark absent for today if it was opened TODAY
+        if (lunchOpenedDate == todayStr && !_processedAbsentMeals.contains(lunchKey)) {
           _processedAbsentMeals.add(lunchKey);
           await markAbsentForMealInHostel(hostel, 'l');
         }
@@ -2484,7 +2501,8 @@ class SyncService {
         if (hostel == globalHostelMode) {
           globalEntryD = false;
         }
-        if (!_processedAbsentMeals.contains(dinnerKey)) {
+        // ONLY mark absent for today if it was opened TODAY
+        if (dinnerOpenedDate == todayStr && !_processedAbsentMeals.contains(dinnerKey)) {
           _processedAbsentMeals.add(dinnerKey);
           await markAbsentForMealInHostel(hostel, 'd');
         }
@@ -2500,11 +2518,11 @@ class SyncService {
 
   static Future<void> autoCloseIfExpired(String meal) async {
     try {
-      if (meal == 'l' && (globalEntryL && isPastLunchCloseTime())) {
+      if (meal == 'l' && (globalEntryL && wasLunchOpenedToday() && isPastLunchCloseTime())) {
         globalEntryL = false;
         await _dbRef.child('switches').child('globalEntryL').set(false);
         globalSyncTrigger.value++;
-      } else if (meal == 'd' && (globalEntryD && isPastDinnerCloseTime())) {
+      } else if (meal == 'd' && (globalEntryD && wasDinnerOpenedToday() && isPastDinnerCloseTime())) {
         globalEntryD = false;
         await _dbRef.child('switches').child('globalEntryD').set(false);
         globalSyncTrigger.value++;
@@ -6290,14 +6308,16 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       final key = attendanceSafeKey(rawKey);
       final todayRec = globalAttendanceMap[key] ?? globalAttendanceMap[rawKey];
       
-      if (isPastLunchCloseTime() && (todayRec == null || todayRec.l.isEmpty || todayRec.l == '-')) {
+      // Only auto-mark absent if Lunch was actually opened by admin today!
+      if (wasLunchOpenedToday() && isPastLunchCloseTime() && (todayRec == null || todayRec.l.isEmpty || todayRec.l == '-')) {
         globalAttendanceMap.putIfAbsent(key, () => DailyRecord());
         if (globalAttendanceMap[key]!.l != 'A') {
           globalAttendanceMap[key]!.l = 'A';
           changed = true;
         }
       }
-      if (isPastDinnerCloseTime() && (todayRec == null || todayRec.d.isEmpty || todayRec.d == '-')) {
+      // Only auto-mark absent if Dinner was actually opened by admin today!
+      if (wasDinnerOpenedToday() && isPastDinnerCloseTime() && (todayRec == null || todayRec.d.isEmpty || todayRec.d == '-')) {
         globalAttendanceMap.putIfAbsent(key, () => DailyRecord());
         if (globalAttendanceMap[key]!.d != 'A') {
           globalAttendanceMap[key]!.d = 'A';
@@ -6566,7 +6586,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 const Divider(
                   height: 32,
                 ), // LUNCH SECTION - only show when entry is ON and not expired, OR if student already marked today
-                if ((globalEntryL && !isPastLunchCloseTime()) || todayRecord.l.isNotEmpty) ...[
+                if ((globalEntryL && wasLunchOpenedToday() && !isPastLunchCloseTime()) || todayRecord.l.isNotEmpty) ...[
                   const Text(
                     "Lunch",
                     style: TextStyle(
@@ -6650,7 +6670,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                                 ),
                               ),
                             ),
-                          if (todayRecord.l == 'A' && (globalEntryL && !isPastLunchCloseTime()))
+                          if (todayRecord.l == 'A' && (globalEntryL && wasLunchOpenedToday() && !isPastLunchCloseTime()))
                             TextButton(
                               onPressed: () async {
                                 setState(() {
@@ -6669,7 +6689,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         ],
                       ),
                     )
-                  else if (todayRecord.l.isEmpty && (globalEntryL && !isPastLunchCloseTime()))
+                  else if (todayRecord.l.isEmpty && (globalEntryL && wasLunchOpenedToday() && !isPastLunchCloseTime()))
                     Column(
                       children: [
                         SwipeToConfirm(
@@ -6750,7 +6770,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                   const Divider(height: 1),
                   const SizedBox(height: 24),
                 ], // DINNER SECTION - only show when entry is ON and not expired, OR if student already marked today
-                if ((globalEntryD && !isPastDinnerCloseTime()) || todayRecord.d.isNotEmpty) ...[
+                if ((globalEntryD && wasDinnerOpenedToday() && !isPastDinnerCloseTime()) || todayRecord.d.isNotEmpty) ...[
                   const Text(
                     "Dinner",
                     style: TextStyle(
@@ -6834,7 +6854,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                                 ),
                               ),
                             ),
-                          if (todayRecord.d == 'A' && (globalEntryD && !isPastDinnerCloseTime()))
+                          if (todayRecord.d == 'A' && (globalEntryD && wasDinnerOpenedToday() && !isPastDinnerCloseTime()))
                             TextButton(
                               onPressed: () async {
                                 setState(() {
@@ -6853,7 +6873,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         ],
                       ),
                     )
-                  else if (todayRecord.d.isEmpty && (globalEntryD && !isPastDinnerCloseTime()))
+                  else if (todayRecord.d.isEmpty && (globalEntryD && wasDinnerOpenedToday() && !isPastDinnerCloseTime()))
                     Column(
                       children: [
                         SwipeToConfirm(
@@ -6930,8 +6950,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         ),
                       ],
                     ),
-                ], // Show "No entry active" when both are OFF
-                if (!globalEntryL && !globalEntryD)
+                ], // Show "No entry active" when neither meal is active today and student hasn't marked today
+                if ((!globalEntryL || !wasLunchOpenedToday() || isPastLunchCloseTime()) &&
+                    (!globalEntryD || !wasDinnerOpenedToday() || isPastDinnerCloseTime()) &&
+                    todayRecord.l.isEmpty &&
+                    todayRecord.d.isEmpty)
                   const Center(
                     child: Padding(
                       padding: EdgeInsets.symmetric(vertical: 24),
@@ -8287,9 +8310,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           children: [
                             const Icon(Icons.timer_outlined, size: 14, color: brandGray),
                             const SizedBox(width: 4),
-                            Text(
-                              "Auto-close: ${formatTimeOfDay(globalLunchCloseHour, globalLunchCloseMinute)} (Tap to edit)",
-                              style: const TextStyle(fontSize: 12, color: brandGreen, fontWeight: FontWeight.w600),
+                            Flexible(
+                              child: Text(
+                                "Auto-close: ${formatTimeOfDay(globalLunchCloseHour, globalLunchCloseMinute)} (Tap to edit)",
+                                style: const TextStyle(fontSize: 12, color: brandGreen, fontWeight: FontWeight.w600),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ],
                         ),
@@ -8312,9 +8338,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           children: [
                             const Icon(Icons.timer_outlined, size: 14, color: brandGray),
                             const SizedBox(width: 4),
-                            Text(
-                              "Auto-close: ${formatTimeOfDay(globalDinnerCloseHour, globalDinnerCloseMinute)} (Tap to edit)",
-                              style: const TextStyle(fontSize: 12, color: brandGreen, fontWeight: FontWeight.w600),
+                            Flexible(
+                              child: Text(
+                                "Auto-close: ${formatTimeOfDay(globalDinnerCloseHour, globalDinnerCloseMinute)} (Tap to edit)",
+                                style: const TextStyle(fontSize: 12, color: brandGreen, fontWeight: FontWeight.w600),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ],
                         ),
@@ -8964,6 +8993,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Row(
           children: [
@@ -8972,116 +9002,122 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             Expanded(
               child: Text(
                 "Meal Pass Weekly Colors",
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: brandDark),
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: brandDark),
               ),
             ),
           ],
         ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: brandDark.withValues(alpha: 0.05),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Text(
-                  "વિદ્યાર્થીઓ જ્યારે મેસ એન્ટ્રી સ્વાઇપ કરશે ત્યારે વાર મુજબ આ રંગનો પાસ દેખાશે. એડમિન/કેન્ટીન સ્ટાફે કાઉન્ટર પર આજનો કલર વેરિફાય કરવો.",
-                  style: TextStyle(fontSize: 12, color: brandDark, height: 1.3),
-                ),
-              ),
-              const SizedBox(height: 14),
-              ...([1, 2, 3, 4, 5, 6, 7].map((w) {
-                final t = dayPassThemes[w]!;
-                final isToday = (w == todayWeekday);
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: isToday ? t.primaryColor.withValues(alpha: 0.12) : Colors.grey.shade50,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isToday ? t.primaryColor : Colors.grey.shade200,
-                      width: isToday ? 2.0 : 1.0,
-                    ),
+                    color: brandDark.withValues(alpha: 0.05),
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [t.primaryColor, t.secondaryColor],
-                          ),
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: t.primaryColor.withValues(alpha: 0.35),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Center(
-                          child: Text(t.emoji, style: const TextStyle(fontSize: 16)),
-                        ),
+                  child: const Text(
+                    "વિદ્યાર્થીઓ જ્યારે મેસ એન્ટ્રી સ્વાઇપ કરશે ત્યારે વાર મુજબ આ રંગનો પાસ દેખાશે. એડમિન/કેન્ટીન સ્ટાફે કાઉન્ટર પર આજનો કલર વેરિફાય કરવો.",
+                    style: TextStyle(fontSize: 12, color: brandDark, height: 1.3),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                ...([1, 2, 3, 4, 5, 6, 7].map((w) {
+                  final t = dayPassThemes[w]!;
+                  final isToday = (w == todayWeekday);
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: isToday ? t.primaryColor.withValues(alpha: 0.12) : Colors.grey.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isToday ? t.primaryColor : Colors.grey.shade200,
+                        width: isToday ? 2.0 : 1.0,
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(
-                                  "${t.dayName} (${t.dayNameGu})",
-                                  style: TextStyle(
-                                    fontWeight: isToday ? FontWeight.w900 : FontWeight.bold,
-                                    fontSize: 14,
-                                    color: isToday ? t.primaryColor : brandDark,
-                                  ),
-                                ),
-                                if (isToday) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: brandGreen,
-                                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [t.primaryColor, t.secondaryColor],
+                            ),
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: t.primaryColor.withValues(alpha: 0.35),
+                                blurRadius: 6,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Center(
+                            child: Text(t.emoji, style: const TextStyle(fontSize: 16)),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 6,
+                                runSpacing: 2,
+                                children: [
+                                  Text(
+                                    "${t.dayName} (${t.dayNameGu})",
+                                    style: TextStyle(
+                                      fontWeight: isToday ? FontWeight.w900 : FontWeight.bold,
+                                      fontSize: 13,
+                                      color: isToday ? t.primaryColor : brandDark,
                                     ),
-                                    child: const Text(
-                                      "TODAY",
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w900,
+                                  ),
+                                  if (isToday)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                      decoration: BoxDecoration(
+                                        color: brandGreen,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: const Text(
+                                        "TODAY",
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 8.5,
+                                          fontWeight: FontWeight.w900,
+                                        ),
                                       ),
                                     ),
-                                  ),
                                 ],
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              "${t.colorName} • ${t.colorNameGu}",
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: isToday ? t.primaryColor : brandGray,
-                                fontWeight: FontWeight.w500,
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 2),
+                              Text(
+                                "${t.colorName} • ${t.colorNameGu}",
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isToday ? t.primaryColor : brandGray,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                );
-              })),
-            ],
+                      ],
+                    ),
+                  );
+                })),
+              ],
+            ),
           ),
         ),
         actions: [
@@ -9198,7 +9234,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
       if (l == 'P') {
         lunchPresent++;
-      } else if (l == 'A' || (!globalEntryL && isPastLunchCloseTime())) {
+      } else if (l == 'A' || (wasLunchOpenedToday() && !globalEntryL && isPastLunchCloseTime())) {
         lunchAbsent++;
       } else {
         lunchPending++;
@@ -9206,7 +9242,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
       if (d == 'P') {
         dinnerPresent++;
-      } else if (d == 'A' || (!globalEntryD && isPastDinnerCloseTime())) {
+      } else if (d == 'A' || (wasDinnerOpenedToday() && !globalEntryD && isPastDinnerCloseTime())) {
         dinnerAbsent++;
       } else {
         dinnerPending++;
@@ -9329,12 +9365,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         ),
                         child: Text(todayTheme.emoji, style: const TextStyle(fontSize: 15)),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 6,
+                              runSpacing: 2,
                               children: [
                                 const Text(
                                   "TODAY'S PASS COLOR",
@@ -9345,18 +9384,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                     color: brandDark,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                   decoration: BoxDecoration(
                                     color: todayTheme.primaryColor,
-                                    borderRadius: BorderRadius.circular(6),
+                                    borderRadius: BorderRadius.circular(5),
                                   ),
                                   child: Text(
                                     todayTheme.dayName.toUpperCase(),
                                     style: const TextStyle(
                                       color: Colors.white,
-                                      fontSize: 9,
+                                      fontSize: 8.5,
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
@@ -9367,17 +9405,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             Text(
                               "${todayTheme.dayNameGu} • ${todayTheme.colorName} (${todayTheme.colorNameGu})",
                               style: TextStyle(
-                                fontSize: 13,
+                                fontSize: 12,
                                 fontWeight: FontWeight.bold,
                                 color: todayTheme.primaryColor,
                               ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ),
                       ),
+                      const SizedBox(width: 6),
                       TextButton.icon(
                         style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
                           backgroundColor: Colors.white,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8),
@@ -9385,7 +9426,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           ),
                         ),
                         onPressed: () => _showWeeklyColorScheduleDialog(),
-                        icon: const Icon(Icons.palette_outlined, size: 14, color: brandDark),
+                        icon: const Icon(Icons.palette_outlined, size: 13, color: brandDark),
                         label: const Text(
                           "All 7 Days",
                           style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: brandDark),
@@ -10478,8 +10519,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     try {
       final now = realTime;
       final todayStr = "${now.year}-${now.month}-${now.day}";
-      SyncService._processedAbsentMeals.add("${globalHostelMode}_${meal}_$todayStr");
-      await SyncService.markAbsentForMealInHostel(globalHostelMode, meal);
+      final openedDate = meal == 'l' ? globalLunchOpenedDate : globalDinnerOpenedDate;
+      // Only mark absent if the meal was actually opened today
+      if (openedDate == todayStr) {
+        SyncService._processedAbsentMeals.add("${globalHostelMode}_${meal}_$todayStr");
+        await SyncService.markAbsentForMealInHostel(globalHostelMode, meal);
+      }
       if (mounted) {
         setState(() {});
       }
