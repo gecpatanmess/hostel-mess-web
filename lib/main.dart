@@ -1640,8 +1640,9 @@ Future<void> _loadDataFromPrefs() async {
   if (savedAdminScope != null && savedAdminScope.isNotEmpty) {
     cachedAdminScope = savedAdminScope.trim().toLowerCase();
   }
-  if (savedHostelMode != null) globalHostelMode = savedHostelMode;
-  globalTenderPrice = (globalHostelMode == 'girls' ? 68.5 : 70);
+  if (savedHostelMode != null && savedHostelMode.isNotEmpty) {
+    globalHostelMode = savedHostelMode;
+  }
   if (userType == 'admin') {
     globalStudentSuffix = null;
     String? phone = prefs.getString('identifier');
@@ -1685,6 +1686,12 @@ Future<void> _loadDataFromPrefs() async {
         );
       }
     }
+  }
+  final savedPrice = prefs.getDouble('tenderPrice_$globalHostelMode');
+  if (savedPrice != null && savedPrice > 0) {
+    globalTenderPrice = savedPrice;
+  } else {
+    globalTenderPrice = (globalHostelMode == 'girls' ? 68.5 : 70);
   }
 }
 
@@ -1735,7 +1742,18 @@ class SyncService {
   }
   static Future<void> switchMode(String mode) async {
     globalHostelMode = mode;
-    globalTenderPrice = (mode == 'girls' ? 68.5 : 70);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('hostelMode', mode);
+      final savedPrice = prefs.getDouble('tenderPrice_$mode');
+      if (savedPrice != null && savedPrice > 0) {
+        globalTenderPrice = savedPrice;
+      } else {
+        globalTenderPrice = (mode == 'girls' ? 68.5 : 70);
+      }
+    } catch (_) {
+      globalTenderPrice = (mode == 'girls' ? 68.5 : 70);
+    }
     _hasDownloadedOnce = false;
     _lastHash = 0;
     _lastStudentsHash = 0;
@@ -1912,6 +1930,10 @@ class SyncService {
   static Future<void> pushTenderPrice(num price) async {
     try {
       globalTenderPrice = price;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setDouble('tenderPrice_$globalHostelMode', price.toDouble());
+      } catch (_) {}
       await _dbRef.child('tender_price').set(price);
       await _dbRef.child('switches').child('tenderPrice').set(price);
       globalSyncTrigger.value++;
@@ -2023,6 +2045,7 @@ class SyncService {
           } else if (data['switches'] != null && data['switches']['tenderPrice'] != null) {
             globalTenderPrice = num.tryParse(data['switches']['tenderPrice'].toString()) ?? (globalHostelMode == 'girls' ? 68.5 : 70);
           }
+          SharedPreferences.getInstance().then((p) => p.setDouble('tenderPrice_$globalHostelMode', globalTenderPrice.toDouble())).catchError((_) {});
           if (data['switches'] != null) {
             globalEntryL = data['switches']['globalEntryL'] ?? false;
             globalEntryD = data['switches']['globalEntryD'] ?? false;
@@ -2578,9 +2601,17 @@ class SyncService {
     for (var a in globalAdmins) adminsList.add(a.toJson());
     data['admins'] =
         adminsList; // NOTE: dynamic_polls, notices, complaints, and menu are pushed via targeted updates.
+    data['tender_price'] = globalTenderPrice;
     data['switches'] = {
       'globalEntryL': globalEntryL,
       'globalEntryD': globalEntryD,
+      'lunchCloseHour': globalLunchCloseHour,
+      'lunchCloseMinute': globalLunchCloseMinute,
+      'dinnerCloseHour': globalDinnerCloseHour,
+      'dinnerCloseMinute': globalDinnerCloseMinute,
+      'lunchOpenedDate': globalLunchOpenedDate,
+      'dinnerOpenedDate': globalDinnerOpenedDate,
+      'tenderPrice': globalTenderPrice,
     }; // hiddenNotices & hiddenComplaints are now LOCAL ONLY (SharedPreferences) // They are NOT pushed to Firebase anymore to prevent cross-device deletion
     data['adminLastViewed'] = globalAdminLastViewedComplaints.toIso8601String();
     int currentHash = _computeHash(data);
@@ -2653,6 +2684,7 @@ class SyncService {
           } else if (data['switches'] != null && data['switches']['tenderPrice'] != null) {
             globalTenderPrice = num.tryParse(data['switches']['tenderPrice'].toString()) ?? (globalHostelMode == 'girls' ? 68.5 : 70);
           }
+          SharedPreferences.getInstance().then((p) => p.setDouble('tenderPrice_$globalHostelMode', globalTenderPrice.toDouble())).catchError((_) {});
           if (data['switches'] != null) {
             globalEntryL = data['switches']['globalEntryL'] ?? false;
             globalEntryD = data['switches']['globalEntryD'] ?? false;
@@ -9151,77 +9183,121 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final String modeLabel = globalHostelMode == 'girls' ? 'Girls' : 'Boys';
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.currency_rupee, color: brandDark),
-            const SizedBox(width: 8),
-            Text(
-              "Tender Price ($modeLabel)",
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: brandDark),
-            ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
             children: [
+              const Icon(Icons.currency_rupee, color: brandDark),
+              const SizedBox(width: 8),
               Text(
-                "Set the per-meal tender rate for $modeLabel hostel mess (used for billing & reports):",
-                style: const TextStyle(fontSize: 13, color: brandGray),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: ctrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: "Price Per Meal (₹)",
-                  hintText: "e.g. 70 or 68.5",
-                  prefixIcon: const Icon(Icons.currency_rupee, color: brandGreen),
-                  filled: true,
-                  fillColor: brandInputBg,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
+                "Tender Price ($modeLabel)",
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: brandDark),
               ),
             ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("Cancel", style: TextStyle(color: brandGray, fontWeight: FontWeight.bold)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: brandGreen,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            onPressed: () async {
-              final newP = num.tryParse(ctrl.text.trim());
-              if (newP != null && newP > 0) {
-                Navigator.pop(ctx);
-                await SyncService.pushTenderPrice(newP);
-                if (mounted) {
-                  setState(() {});
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text("Tender price for $modeLabel updated to ₹${formatTenderPrice(newP)} per meal."),
-                      backgroundColor: brandGreen,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "Set the per-meal tender rate for $modeLabel hostel mess (used for billing & reports):",
+                  style: const TextStyle(fontSize: 13, color: brandGray),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: ctrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  autofocus: true,
+                  onChanged: (_) => setDialogState(() {}),
+                  decoration: InputDecoration(
+                    labelText: "Price Per Meal (₹)",
+                    hintText: "e.g. 70 or 68.5",
+                    prefixIcon: const Icon(Icons.currency_rupee, color: brandGreen),
+                    filled: true,
+                    fillColor: brandInputBg,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
                     ),
-                  );
-                }
-              }
-            },
-            child: const Text("Save Price", style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Builder(
+                  builder: (context) {
+                    final inputVal = num.tryParse(ctrl.text.trim()) ?? 0;
+                    final dayVal = inputVal * 2;
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: brandGreen.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: brandGreen.withValues(alpha: 0.2)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(Icons.calculate_outlined, size: 16, color: brandGreen),
+                              SizedBox(width: 6),
+                              Text(
+                                "Rate Calculation Summary",
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: brandDark),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            "• Rate Per Meal (1 Thali): ₹${formatTenderPrice(inputVal)}",
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: brandDark),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            "• Full Day (Lunch + Dinner): ₹${formatTenderPrice(dayVal)}",
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: brandGreen),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel", style: TextStyle(color: brandGray, fontWeight: FontWeight.bold)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: brandGreen,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: () async {
+                final newP = num.tryParse(ctrl.text.trim());
+                if (newP != null && newP > 0) {
+                  Navigator.pop(ctx);
+                  await SyncService.pushTenderPrice(newP);
+                  if (mounted) {
+                    setState(() {});
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text("Tender price for $modeLabel updated to ₹${formatTenderPrice(newP)}/meal (₹${formatTenderPrice(newP * 2)}/day)."),
+                        backgroundColor: brandGreen,
+                      ),
+                    );
+                  }
+                }
+              },
+              child: const Text("Save Price", style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -9292,13 +9368,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        "Today's Mess Overview",
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: brandDark,
-                        ),
+                      Row(
+                        children: [
+                          const Text(
+                            "Today's Mess Overview",
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: brandDark,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: globalHostelMode == 'boys'
+                                  ? const Color(0xFFE8F5E9)
+                                  : const Color(0xFFFCE4EC),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: globalHostelMode == 'boys'
+                                    ? const Color(0xFF2E7D32)
+                                    : const Color(0xFFC2185B),
+                                width: 1,
+                              ),
+                            ),
+                            child: Text(
+                              globalHostelMode == 'boys' ? "BOYS" : "GIRLS",
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: globalHostelMode == 'boys'
+                                    ? const Color(0xFF2E7D32)
+                                    : const Color(0xFFC2185B),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       Text(
                         "${now.day}/${now.month}/${now.year} • Live Attendance",
@@ -9544,7 +9650,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   const Text(
-                                    "Tender Total",
+                                    "Today's Tender Bill",
                                     style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w600),
                                   ),
                                   const SizedBox(width: 4),
@@ -9561,8 +9667,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 ),
                               ),
                               Text(
-                                "@ ₹${formatTenderPrice(globalTenderPrice)}/meal",
-                                style: const TextStyle(color: Colors.white60, fontSize: 9),
+                                "@ ₹${formatTenderPrice(globalTenderPrice)}/meal (₹${formatTenderPrice(globalTenderPrice * 2)}/day)",
+                                style: const TextStyle(color: Colors.white70, fontSize: 9.5, fontWeight: FontWeight.w500),
                               ),
                             ],
                           ),
@@ -11867,6 +11973,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             onTap: () async {
                               if (globalHostelMode != 'boys') {
                                 await SyncService.switchMode('boys');
+                                if (mounted) setState(() {});
                               }
                             },
                             child: Container(
@@ -11896,6 +12003,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             onTap: () async {
                               if (globalHostelMode != 'girls') {
                                 await SyncService.switchMode('girls');
+                                if (mounted) setState(() {});
                               }
                             },
                             child: Container(

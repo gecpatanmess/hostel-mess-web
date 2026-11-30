@@ -1,10 +1,1 @@
-{
-  "app_name": "hostelmessmanagment",
-  "version": "2.0.7",
-  "build_number": "134",
-  "package_name": "hostelmessmanagment",
-  "apk_url": "https://github.com/gecpatanmess/hostel-mess-web/releases/download/v2.0.7/app-arm64-v8a-release.apk",
-  "ios_url": "",
-  "is_mandatory": true,
-  "changelog": "v2.0.7: Added support for decimal tender rates (₹68.5/meal for Girls and ₹70/meal for Boys), enabled live push notifications, and improved billing precision across all views."
-}
+{"app_name":"hostelmessmanagment","version":"2.0.8","build_number":"135","package_name":"hostelmessmanagment"}
