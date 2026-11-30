@@ -1502,9 +1502,16 @@ DayPassTheme getTodayPassTheme([DateTime? dt]) {
   return dayPassThemes[now.weekday] ?? dayPassThemes[1]!;
 }
 
-int globalTenderPrice = 70;
+num globalTenderPrice = 70;
+
+String formatTenderPrice(num price) {
+  if (price == price.roundToDouble()) {
+    return price.toInt().toString();
+  }
+  return price.toStringAsFixed(2).replaceAll(RegExp(r'\.?0+$'), '');
+}
 Map<String, DailyRecord> globalAttendanceMap = {};
-Map<String, int> globalMonthlyPaid = {};
+Map<String, num> globalMonthlyPaid = {};
 List<String> hiddenComplaints = [];
 File? globalMenuFile;
 bool globalMenuIsPdf = false;
@@ -1634,6 +1641,7 @@ Future<void> _loadDataFromPrefs() async {
     cachedAdminScope = savedAdminScope.trim().toLowerCase();
   }
   if (savedHostelMode != null) globalHostelMode = savedHostelMode;
+  globalTenderPrice = (globalHostelMode == 'girls' ? 68.5 : 70);
   if (userType == 'admin') {
     globalStudentSuffix = null;
     String? phone = prefs.getString('identifier');
@@ -1687,9 +1695,10 @@ String hashPassword(String password) {
   return digest.toString();
 }
 
-int calculatePayableBill(int presentMealsCount) {
-  int actualBill = presentMealsCount * globalTenderPrice;
-  return math.max(actualBill, 44 * globalTenderPrice);
+num calculatePayableBill(int presentMealsCount) {
+  num actualBill = presentMealsCount * globalTenderPrice;
+  num minBill = 44 * globalTenderPrice;
+  return math.max(actualBill, minBill);
 }
 
 class SyncService {
@@ -1726,6 +1735,7 @@ class SyncService {
   }
   static Future<void> switchMode(String mode) async {
     globalHostelMode = mode;
+    globalTenderPrice = (mode == 'girls' ? 68.5 : 70);
     _hasDownloadedOnce = false;
     _lastHash = 0;
     _lastStudentsHash = 0;
@@ -1899,7 +1909,7 @@ class SyncService {
     }
   }
 
-  static Future<void> pushTenderPrice(int price) async {
+  static Future<void> pushTenderPrice(num price) async {
     try {
       globalTenderPrice = price;
       await _dbRef.child('tender_price').set(price);
@@ -2000,7 +2010,7 @@ class SyncService {
         globalMonthlyPaid.clear();
         if (data['paid'] != null) {
           (data['paid'] as Map).forEach((k, v) {
-            globalMonthlyPaid[k.toString()] = (v as num).toInt();
+            globalMonthlyPaid[k.toString()] = (v as num);
           });
         }
         // CRITICAL: Don't overwrite switches or attendance during cooldown
@@ -2009,9 +2019,9 @@ class SyncService {
           globalEntryL = false;
           globalEntryD = false;
           if (data['tender_price'] != null) {
-            globalTenderPrice = int.tryParse(data['tender_price'].toString()) ?? 70;
+            globalTenderPrice = num.tryParse(data['tender_price'].toString()) ?? (globalHostelMode == 'girls' ? 68.5 : 70);
           } else if (data['switches'] != null && data['switches']['tenderPrice'] != null) {
-            globalTenderPrice = int.tryParse(data['switches']['tenderPrice'].toString()) ?? 70;
+            globalTenderPrice = num.tryParse(data['switches']['tenderPrice'].toString()) ?? (globalHostelMode == 'girls' ? 68.5 : 70);
           }
           if (data['switches'] != null) {
             globalEntryL = data['switches']['globalEntryL'] ?? false;
@@ -2179,7 +2189,7 @@ class SyncService {
   }
 
   /// Target-update a single payment record to prevent race conditions
-  static Future<void> pushPaidTargeted(String monthKey, int amount) async {
+  static Future<void> pushPaidTargeted(String monthKey, num amount) async {
     try {
       await _dbRef.child('paid').child(monthKey).set(amount);
       globalSyncTrigger.value++;
@@ -2631,7 +2641,7 @@ class SyncService {
         globalMonthlyPaid.clear();
         if (data['paid'] != null) {
           (data['paid'] as Map).forEach((k, v) {
-            globalMonthlyPaid[k.toString()] = (v as num).toInt();
+            globalMonthlyPaid[k.toString()] = (v as num);
           });
         }
         // CRITICAL: Don't overwrite switches or attendance during cooldown
@@ -2639,9 +2649,9 @@ class SyncService {
           globalEntryL = false;
           globalEntryD = false;
           if (data['tender_price'] != null) {
-            globalTenderPrice = int.tryParse(data['tender_price'].toString()) ?? 70;
+            globalTenderPrice = num.tryParse(data['tender_price'].toString()) ?? (globalHostelMode == 'girls' ? 68.5 : 70);
           } else if (data['switches'] != null && data['switches']['tenderPrice'] != null) {
-            globalTenderPrice = int.tryParse(data['switches']['tenderPrice'].toString()) ?? 70;
+            globalTenderPrice = num.tryParse(data['switches']['tenderPrice'].toString()) ?? (globalHostelMode == 'girls' ? 68.5 : 70);
           }
           if (data['switches'] != null) {
             globalEntryL = data['switches']['globalEntryL'] ?? false;
@@ -7023,7 +7033,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     int currentYear = _attendanceMonth.year;
     int presentDays = 0;
     int absentDays = 0;
-    int actualBill = 0;
+    int pMeals = 0;
     forEachMergedAttendance((key, rec) {
       if (!key.endsWith(suffix)) return;
       String datePart = key.split('_')[0];
@@ -7038,17 +7048,18 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       } else {
         absentDays++;
       }
-      if (rec.l == 'P') actualBill += 70;
-      if (rec.d == 'P') actualBill += 70;
+      if (rec.l == 'P') pMeals++;
+      if (rec.d == 'P') pMeals++;
     });
-    int payableBill = 0;
+    num actualBill = pMeals * globalTenderPrice;
+    num payableBill = 0;
     if (presentDays > 0 || absentDays > 0) {
-      payableBill = calculatePayableBill(actualBill ~/ 70);
+      payableBill = calculatePayableBill(pMeals);
     }
     String paymentKey =
         "$currentYear-${currentMonth}_${widget.roomNo}_${widget.name}";
-    int paidAmount = globalMonthlyPaid[paymentKey] ?? 0;
-    int dueAmount = payableBill - paidAmount;
+    num paidAmount = globalMonthlyPaid[paymentKey] ?? 0;
+    num dueAmount = payableBill - paidAmount;
     if (dueAmount < 0) dueAmount = 0;
     String monthName = [
       "",
@@ -7163,7 +7174,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 Expanded(
                   child: _buildStatBox(
                     "Payable Bill",
-                    "₹$payableBill",
+                    "₹${formatTenderPrice(payableBill)}",
                     brandGreen,
                     subtext: "(Min 22-day rule)",
                   ),
@@ -7172,7 +7183,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 Expanded(
                   child: _buildStatBox(
                     "Actual Bill",
-                    "₹$actualBill",
+                    "₹${formatTenderPrice(actualBill)}",
                     brandDark,
                     subtext: "(Real cost)",
                   ),
@@ -7185,7 +7196,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 Expanded(
                   child: _buildStatBox(
                     "Paid",
-                    "₹$paidAmount",
+                    "₹${formatTenderPrice(paidAmount)}",
                     Colors.green,
                     subtext: "(Amount Paid)",
                   ),
@@ -7194,7 +7205,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 Expanded(
                   child: _buildStatBox(
                     "Due (Pending)",
-                    "₹$dueAmount",
+                    "₹${formatTenderPrice(dueAmount)}",
                     Colors.redAccent,
                     subtext: "(To be paid)",
                   ),
@@ -8234,8 +8245,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       String year = ymParts[0];
       int mIdx = int.tryParse(ymParts[1]) ?? 1;
       String monthName = months[mIdx - 1];
-      int payableBill = calculatePayableBill(counts['P']!);
-      int paidAmt = globalMonthlyPaid[groupKey] ?? 0;
+      num payableBill = calculatePayableBill(counts['P']!);
+      num paidAmt = globalMonthlyPaid[groupKey] ?? 0;
       if (paidAmt < payableBill) {
         if (globalAdminDismissedDues.contains(groupKey)) return;
         RegisteredStudent? student;
@@ -8758,7 +8769,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
-                                "₹${due['due']}",
+                                "₹${formatTenderPrice(due['due'])}",
                                 style: const TextStyle(
                                   color: Colors.redAccent,
                                   fontWeight: FontWeight.bold,
@@ -8803,8 +8814,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void _showClearDueDialog(Map<String, dynamic> due) {
     final RegisteredStudent st = due['student'];
     final String gKey = due['groupKey'] as String;
-    final int payable = due['payable'] as int;
-    final int dueAmt = due['due'] as int;
+    final num payable = due['payable'] as num;
+    final num dueAmt = due['due'] as num;
     final String monthName = due['monthName'] as String;
     final String year = due['year'] as String;
 
@@ -8834,7 +8845,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              "Period: $monthName $year • Pending Due: ₹$dueAmt",
+              "Period: $monthName $year • Pending Due: ₹${formatTenderPrice(dueAmt)}",
               style: const TextStyle(fontSize: 13, color: Colors.redAccent, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 12),
@@ -8963,7 +8974,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               Navigator.pop(ctx);
               for (var d in dues) {
                 final gKey = d['groupKey'] as String;
-                final payable = d['payable'] as int;
+                final payable = d['payable'] as num;
                 globalMonthlyPaid[gKey] = payable;
                 await SyncService.pushPaidTargeted(gKey, payable);
               }
@@ -9136,18 +9147,19 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   void _showEditTenderPriceDialog() {
-    final ctrl = TextEditingController(text: globalTenderPrice.toString());
+    final ctrl = TextEditingController(text: formatTenderPrice(globalTenderPrice));
+    final String modeLabel = globalHostelMode == 'girls' ? 'Girls' : 'Boys';
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.currency_rupee, color: brandDark),
-            SizedBox(width: 8),
+            const Icon(Icons.currency_rupee, color: brandDark),
+            const SizedBox(width: 8),
             Text(
-              "Custom Tender Price",
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: brandDark),
+              "Tender Price ($modeLabel)",
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: brandDark),
             ),
           ],
         ),
@@ -9156,17 +9168,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                "Set the per-meal tender rate used for calculating total daily and monthly billing:",
-                style: TextStyle(fontSize: 13, color: brandGray),
+              Text(
+                "Set the per-meal tender rate for $modeLabel hostel mess (used for billing & reports):",
+                style: const TextStyle(fontSize: 13, color: brandGray),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: ctrl,
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 autofocus: true,
                 decoration: InputDecoration(
                   labelText: "Price Per Meal (₹)",
+                  hintText: "e.g. 70 or 68.5",
                   prefixIcon: const Icon(Icons.currency_rupee, color: brandGreen),
                   filled: true,
                   fillColor: brandInputBg,
@@ -9191,7 +9204,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             onPressed: () async {
-              final newP = int.tryParse(ctrl.text.trim());
+              final newP = num.tryParse(ctrl.text.trim());
               if (newP != null && newP > 0) {
                 Navigator.pop(ctx);
                 await SyncService.pushTenderPrice(newP);
@@ -9199,7 +9212,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   setState(() {});
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text("Tender price updated to ₹$newP per meal."),
+                      content: Text("Tender price for $modeLabel updated to ₹${formatTenderPrice(newP)} per meal."),
                       backgroundColor: brandGreen,
                     ),
                   );
@@ -9249,10 +9262,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       }
     }
 
-    final int lunchTenderAmount = lunchPresent * globalTenderPrice;
-    final int dinnerTenderAmount = dinnerPresent * globalTenderPrice;
+    final num lunchTenderAmount = lunchPresent * globalTenderPrice;
+    final num dinnerTenderAmount = dinnerPresent * globalTenderPrice;
     final int totalMealsToday = lunchPresent + dinnerPresent;
-    final int totalTenderAmount = lunchTenderAmount + dinnerTenderAmount;
+    final num totalTenderAmount = lunchTenderAmount + dinnerTenderAmount;
 
     return Card(
       color: Colors.white,
@@ -9540,7 +9553,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                "₹$totalTenderAmount",
+                                "₹${formatTenderPrice(totalTenderAmount)}",
                                 style: const TextStyle(
                                   color: Color(0xFFFBBF24),
                                   fontSize: 16,
@@ -9548,7 +9561,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 ),
                               ),
                               Text(
-                                "@ ₹$globalTenderPrice/meal",
+                                "@ ₹${formatTenderPrice(globalTenderPrice)}/meal",
                                 style: const TextStyle(color: Colors.white60, fontSize: 9),
                               ),
                             ],
@@ -9568,12 +9581,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          "🥪 Lunch: $lunchPresent (₹$lunchTenderAmount)",
+                          "🥪 Lunch: $lunchPresent (₹${formatTenderPrice(lunchTenderAmount)})",
                           style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                         Container(width: 1, height: 12, color: Colors.white24),
                         Text(
-                          "🍛 Dinner: $dinnerPresent (₹$dinnerTenderAmount)",
+                          "🍛 Dinner: $dinnerPresent (₹${formatTenderPrice(dinnerTenderAmount)})",
                           style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                         Container(width: 1, height: 12, color: Colors.white24),
@@ -14119,7 +14132,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
     for (int m = 1; m <= 12; m++) {
       int p = 0;
       int a = 0;
-      int actual = 0;
+      int presentMeals = 0;
       int daysInMonth = DateUtils.getDaysInMonth(year, m);
       bool hasData = false;
       for (int d = 1; d <= daysInMonth; d++) {
@@ -14132,16 +14145,17 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
             p++;
           else
             a++;
-          if (rec.l == 'P') actual += 70;
-          if (rec.d == 'P') actual += 70;
+          if (rec.l == 'P') presentMeals++;
+          if (rec.d == 'P') presentMeals++;
         }
       }
       if (hasData) {
-        int payable = (p == 0 && a == 0)
+        num actual = presentMeals * globalTenderPrice;
+        num payable = (presentMeals == 0 && a == 0)
             ? 0
-            : calculatePayableBill(actual ~/ 70);
+            : calculatePayableBill(presentMeals);
         String pKey = "$year-${m}_${student.roomNo}_${student.name}";
-        int paid = globalMonthlyPaid[pKey] ?? 0;
+        num paid = globalMonthlyPaid[pKey] ?? 0;
         yearly.add({
           'month': monthNames[m],
           'p': p,
@@ -14640,7 +14654,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
         String name = roomStudents[i].name;
         String key = "${dateStr}_${room}_$name";
         DailyRecord? rec = getAttendanceMerged(key);
-        int total = 0;
+        num total = 0;
         if (rec != null) {
           if (rec.l == 'P') total += globalTenderPrice;
           if (rec.d == 'P') total += globalTenderPrice;
@@ -14672,9 +14686,9 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
     final rows = _generateDailyRows();
     int dailyLunchCount = rows.where((r) => r['l'] == 'P').length;
     int dailyDinnerCount = rows.where((r) => r['d'] == 'P').length;
-    int dailyLunchTotal = dailyLunchCount * globalTenderPrice;
-    int dailyDinnerTotal = dailyDinnerCount * globalTenderPrice;
-    int dailyGrandTotal = dailyLunchTotal + dailyDinnerTotal;
+    num dailyLunchTotal = dailyLunchCount * globalTenderPrice;
+    num dailyDinnerTotal = dailyDinnerCount * globalTenderPrice;
+    num dailyGrandTotal = dailyLunchTotal + dailyDinnerTotal;
     String dateStr =
         "${_selectedDailyDate.day.toString().padLeft(2, '0')}/${_selectedDailyDate.month.toString().padLeft(2, '0')}/${_selectedDailyDate.year}";
     void export(String format) {
@@ -14686,7 +14700,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
               r['name'].toString(),
               r['l'].toString(),
               r['d'].toString(),
-              r['total'].toString(),
+              formatTenderPrice(r['total'] as num),
             ],
           )
           .toList();
@@ -14778,17 +14792,17 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                "🥪 Lunch: $dailyLunchCount (₹$dailyLunchTotal)",
+                "🥪 Lunch: $dailyLunchCount (₹${formatTenderPrice(dailyLunchTotal)})",
                 style: const TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.bold, fontSize: 11),
               ),
               Container(width: 1, height: 14, color: Colors.white24),
               Text(
-                "🍛 Dinner: $dailyDinnerCount (₹$dailyDinnerTotal)",
+                "🍛 Dinner: $dailyDinnerCount (₹${formatTenderPrice(dailyDinnerTotal)})",
                 style: const TextStyle(color: Color(0xFF60A5FA), fontWeight: FontWeight.bold, fontSize: 11),
               ),
               Container(width: 1, height: 14, color: Colors.white24),
               Text(
-                "💰 Total: ₹$dailyGrandTotal",
+                "💰 Total: ₹${formatTenderPrice(dailyGrandTotal)}",
                 style: const TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.bold, fontSize: 11),
               ),
             ],
@@ -14995,7 +15009,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                       flex: 2,
                       child: Text(
                         row['hasAttendance']
-                            ? "₹${row['total']}"
+                            ? "₹${formatTenderPrice(row['total'])}"
                             : (row['isEmpty'] ? '' : '-'),
                         textAlign: TextAlign.right,
                         style: TextStyle(
@@ -15025,7 +15039,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
           "${_selectedMonth.year}-${_selectedMonth.month}_${student.roomNo}_${student.name}";
       int present = 0;
       int absent = 0;
-      int actual = 0;
+      int presentMeals = 0;
       for (int d = 1; d <= daysInMonth; d++) {
         String dayKey =
             "${_selectedMonth.year}-${_selectedMonth.month}-${d}_${student.roomNo}_${student.name}";
@@ -15036,17 +15050,18 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
             present++;
           else
             absent++;
-          if (rec.l == 'P') actual += 70;
-          if (rec.d == 'P') actual += 70;
+          if (rec.l == 'P') presentMeals++;
+          if (rec.d == 'P') presentMeals++;
         }
       }
-      int payable = 0;
+      num actual = presentMeals * globalTenderPrice;
+      num payable = 0;
       if (present == 0 && absent == 0) {
         payable = 0;
       } else {
-        payable = calculatePayableBill(actual ~/ 70);
+        payable = calculatePayableBill(presentMeals);
       }
-      int paidAmt = globalMonthlyPaid[monthKey] ?? 0;
+      num paidAmt = globalMonthlyPaid[monthKey] ?? 0;
       String pStatus = 'Paid';
       if (payable == 0)
         pStatus = 'Paid';
@@ -15097,25 +15112,25 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setModalState) {
             List<Map<String, dynamic>> history = [];
-            int currentActual = 0;
             int currentPresent = 0;
             int currentAbsent = 0;
+            int currentPresentMeals = 0;
             for (int d = 1; d <= daysInMonth; d++) {
               String dayKey =
                   "${_selectedMonth.year}-${_selectedMonth.month}-${d}_${student.roomNo}_${student.name}";
               var rec = getAttendanceMerged(dayKey);
               if (rec != null || isEditingEnabled) {
-                int dailyTotal = 0;
-                if (rec != null && rec.l == 'P') dailyTotal += 70;
-                if (rec != null && rec.d == 'P') dailyTotal += 70;
+                num dailyTotal = 0;
+                if (rec != null && rec.l == 'P') dailyTotal += globalTenderPrice;
+                if (rec != null && rec.d == 'P') dailyTotal += globalTenderPrice;
                 if (rec != null) {
                   bool isP = rec.l == 'P' || rec.d == 'P';
                   if (isP)
                     currentPresent++;
                   else
                     currentAbsent++;
-                  if (rec.l == 'P') currentActual += 70;
-                  if (rec.d == 'P') currentActual += 70;
+                  if (rec.l == 'P') currentPresentMeals++;
+                  if (rec.d == 'P') currentPresentMeals++;
                 }
                 history.add({
                   'day': d,
@@ -15125,11 +15140,11 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                 });
               }
             }
-            int currentPayable = 0;
+            num currentPayable = 0;
             if (currentPresent == 0 && currentAbsent == 0) {
               currentPayable = 0;
             } else {
-              currentPayable = calculatePayableBill(currentActual ~/ 70);
+              currentPayable = calculatePayableBill(currentPresentMeals);
             } // --- TEMPORARY EDITING BLOCK END ---
             return Container(
               height: MediaQuery.of(context).size.height * 0.8,
@@ -15159,7 +15174,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                 overflow: TextOverflow.visible,
                               ), // --- TEMPORARY EDITING BLOCK START ---
                               Text(
-                                "Month: ${_selectedMonth.month}/${_selectedMonth.year} | Payable: ₹$currentPayable",
+                                "Month: ${_selectedMonth.month}/${_selectedMonth.year} | Payable: ₹${formatTenderPrice(currentPayable)}",
                                 style: const TextStyle(
                                   color: brandGreen,
                                   fontWeight: FontWeight.bold,
@@ -15310,7 +15325,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                     Expanded(
                                       flex: 2,
                                       child: Text(
-                                        "₹${h['total']}",
+                                        "₹${formatTenderPrice(h['total'])}",
                                         textAlign: TextAlign.right,
                                         style: const TextStyle(
                                           color: brandDark,
@@ -15352,7 +15367,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                       "${hi['day']}/${_selectedMonth.month}",
                                       hi['l'].toString(),
                                       hi['d'].toString(),
-                                      hi['total'].toString(),
+                                      formatTenderPrice(hi['total'] as num),
                                     ],
                                   )
                                   .toList();
@@ -15378,7 +15393,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                       "${hi['day']}/${_selectedMonth.month}",
                                       hi['l'].toString(),
                                       hi['d'].toString(),
-                                      hi['total'].toString(),
+                                      formatTenderPrice(hi['total'] as num),
                                     ],
                                   )
                                   .toList();
@@ -15419,7 +15434,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                               for (int m = 1; m <= 12; m++) {
                                 String key =
                                     "${_selectedMonth.year}-${m}_${student.roomNo}_${student.name}";
-                                int paid = globalMonthlyPaid[key] ?? 0;
+                                num paid = globalMonthlyPaid[key] ?? 0;
                                 int p = 0;
                                 int a = 0;
                                 for (int day = 1; day <= 31; day++) {
@@ -15437,20 +15452,20 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                       a++;
                                   }
                                 }
-                                int actual = p * 70;
-                                int payable = (p == 0 && a == 0)
+                                num actual = p * globalTenderPrice;
+                                num payable = (p == 0 && a == 0)
                                     ? 0
                                     : calculatePayableBill(p);
-                                int due = payable - paid;
+                                num due = payable - paid;
                                 if (p > 0 || a > 0 || paid > 0) {
                                   d.add([
                                     m.toString(),
                                     p.toString(),
                                     a.toString(),
-                                    actual.toString(),
-                                    payable.toString(),
-                                    paid.toString(),
-                                    due.toString(),
+                                    formatTenderPrice(actual),
+                                    formatTenderPrice(payable),
+                                    formatTenderPrice(paid),
+                                    formatTenderPrice(due),
                                   ]);
                                 }
                               }
@@ -15477,7 +15492,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                               for (int m = 1; m <= 12; m++) {
                                 String key =
                                     "${_selectedMonth.year}-${m}_${student.roomNo}_${student.name}";
-                                int paid = globalMonthlyPaid[key] ?? 0;
+                                num paid = globalMonthlyPaid[key] ?? 0;
                                 int p = 0;
                                 int a = 0;
                                 for (int day = 1; day <= 31; day++) {
@@ -15495,20 +15510,20 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                       a++;
                                   }
                                 }
-                                int actual = p * 70;
-                                int payable = (p == 0 && a == 0)
+                                num actual = p * globalTenderPrice;
+                                num payable = (p == 0 && a == 0)
                                     ? 0
                                     : calculatePayableBill(p);
-                                int due = payable - paid;
+                                num due = payable - paid;
                                 if (p > 0 || a > 0 || paid > 0) {
                                   d.add([
                                     m.toString(),
                                     p.toString(),
                                     a.toString(),
-                                    actual.toString(),
-                                    payable.toString(),
-                                    paid.toString(),
-                                    due.toString(),
+                                    formatTenderPrice(actual),
+                                    formatTenderPrice(payable),
+                                    formatTenderPrice(paid),
+                                    formatTenderPrice(due),
                                   ]);
                                 }
                               }
@@ -15574,10 +15589,10 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
               (r['student'] as RegisteredStudent).name,
               r['present'].toString(),
               r['absent'].toString(),
-              r['actual'].toString(),
-              r['payable'].toString(),
-              r['paid'].toString(),
-              (r['payable'] - r['paid']).toString(),
+              formatTenderPrice(r['actual'] as num),
+              formatTenderPrice(r['payable'] as num),
+              formatTenderPrice(r['paid'] as num),
+              formatTenderPrice((r['payable'] as num) - (r['paid'] as num)),
               r['status'].toString(),
             ],
           )
@@ -15899,7 +15914,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                       Expanded(
                         flex: 2,
                         child: Text(
-                          "₹${row['actual']}",
+                          "₹${formatTenderPrice(row['actual'])}",
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             color: brandDark,
@@ -15911,7 +15926,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                       Expanded(
                         flex: 2,
                         child: Text(
-                          "₹${row['payable']}",
+                          "₹${formatTenderPrice(row['payable'])}",
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             color: brandGreen,
@@ -15928,7 +15943,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                             onTap: () {
                               TextEditingController amtCtrl =
                                   TextEditingController(
-                                    text: row['paid'].toString(),
+                                    text: formatTenderPrice(row['paid']),
                                   );
                               showDialog(
                                 context: context,
@@ -15937,7 +15952,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                     title: const Text("Update Payment"),
                                     content: TextField(
                                       controller: amtCtrl,
-                                      keyboardType: TextInputType.number,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                       decoration: InputDecoration(
                                         labelText: "Paid Amount (₹)",
                                         filled: true,
@@ -15957,7 +15972,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                       ),
                                       ElevatedButton(
                                         onPressed: () async {
-                                          int? val = int.tryParse(amtCtrl.text);
+                                          num? val = num.tryParse(amtCtrl.text);
                                           if (val != null) {
                                             setState(() {
                                               globalMonthlyPaid[row['monthKey']] =
@@ -15990,7 +16005,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                "₹${row['paid']}",
+                                "₹${formatTenderPrice(row['paid'])}",
                                 style: TextStyle(
                                   color: statusColor,
                                   fontWeight: FontWeight.bold,
@@ -16004,7 +16019,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                       Expanded(
                         flex: 2,
                         child: Text(
-                          "₹${row['payable'] - row['paid']}",
+                          "₹${formatTenderPrice((row['payable'] as num) - (row['paid'] as num))}",
                           textAlign: TextAlign.right,
                           style: const TextStyle(
                             color: Colors.redAccent,
@@ -16151,9 +16166,9 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen> {
         }
       }
       DailyRecord rec = getAttendanceMerged(key)!;
-      int total = 0;
-      if (rec.l == 'P') total += 70;
-      if (rec.d == 'P') total += 70;
+      num total = 0;
+      if (rec.l == 'P') total += globalTenderPrice;
+      if (rec.d == 'P') total += globalTenderPrice;
       records.add({
         'dateObj': dt,
         'dateStr':
@@ -16347,7 +16362,7 @@ class _StudentAttendanceScreenState extends State<StudentAttendanceScreen> {
                         Expanded(
                           flex: 2,
                           child: Text(
-                            "₹${row['total']}",
+                            "₹${formatTenderPrice(row['total'])}",
                             textAlign: TextAlign.right,
                             style: TextStyle(
                               color: row['total'] > 0 ? brandGreen : brandGray,

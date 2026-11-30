@@ -14,7 +14,7 @@ class NotificationService {
   // true  = 🟢 લાઈવ મોડ: બધી નોટિફિકેશન રાબેતા મુજબ ચાલુ થઈ જશે.
   // (ફરી ચાલુ કરવા માટે નીચેની લાઈનમાં false ની જગ્યાએ true કરી દેવું)
   // =========================================================================
-  static const bool notificationsEnabled = false;
+  static const bool notificationsEnabled = true;
 
   static final FirebaseMessaging _messaging = FirebaseMessaging.instance;
 
