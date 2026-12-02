@@ -2428,40 +2428,34 @@ class SyncService {
       
       if (students.isEmpty) return;
       
-      // 2. Fetch current day attendance for this hostel
+      // 2. Always fetch fresh attendance snapshot from Firebase so no swipes are missed or overwritten
       final now = realTime;
       final todayStr = "${now.year}-${now.month}-${now.day}";
       Map<dynamic, dynamic> attMap = {};
-      
-      if (hostel == globalHostelMode && globalAttendanceMap.isNotEmpty) {
-        // Memory cache available
-      } else {
-        final attSnap = await dbRef.child('attendance').get();
-        if (attSnap.exists && attSnap.value is Map) {
-          attMap = attSnap.value as Map<dynamic, dynamic>;
-        }
+      final attSnap = await dbRef.child('attendance').get();
+      if (attSnap.exists && attSnap.value is Map) {
+        attMap = attSnap.value as Map<dynamic, dynamic>;
       }
-      
+
       Map<String, dynamic> batchUpdates = {};
-      
+
       for (var s in students) {
         if (!s.isValid) continue;
         String rawKey = "${todayStr}_${s.roomNo}_${s.name}";
         String safeKey = attendanceSafeKey(rawKey);
-        
+
         String currentStatus = '';
-        if (hostel == globalHostelMode) {
-          final rec = globalAttendanceMap[safeKey] ?? globalAttendanceMap[rawKey];
-          if (rec != null) {
-            currentStatus = (meal == 'l' ? rec.l : rec.d).trim();
-          }
-        } else {
-          final rec = attMap[safeKey] ?? attMap[rawKey];
-          if (rec != null && rec is Map) {
-            currentStatus = (rec[meal] ?? '').toString().trim();
+        final rec = attMap[safeKey] ?? attMap[rawKey];
+        if (rec != null && rec is Map) {
+          currentStatus = (rec[meal] ?? '').toString().trim();
+        }
+        if (currentStatus.isEmpty && hostel == globalHostelMode) {
+          final localRec = globalAttendanceMap[safeKey] ?? globalAttendanceMap[rawKey];
+          if (localRec != null) {
+            currentStatus = (meal == 'l' ? localRec.l : localRec.d).trim();
           }
         }
-        
+
         // If student did not swipe 'P' and is not already marked 'A'
         if (currentStatus.isEmpty || currentStatus == '-') {
           batchUpdates["$safeKey/$meal"] = 'A';
@@ -10638,7 +10632,19 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     try {
       final now = realTime;
       final todayStr = "${now.year}-${now.month}-${now.day}";
-      final openedDate = meal == 'l' ? globalLunchOpenedDate : globalDinnerOpenedDate;
+      String openedDate = meal == 'l' ? globalLunchOpenedDate : globalDinnerOpenedDate;
+      // Fallback to Firebase switches in case mode was just switched or tab state was stale
+      if (openedDate != todayStr) {
+        final fieldName = meal == 'l' ? 'lunchOpenedDate' : 'dinnerOpenedDate';
+        final snap = await FirebaseDatabase.instance
+            .ref('hostelData_$globalHostelMode/switches/$fieldName')
+            .get();
+        if (snap.exists && snap.value != null) {
+          openedDate = snap.value.toString().trim();
+          if (meal == 'l') globalLunchOpenedDate = openedDate;
+          if (meal == 'd') globalDinnerOpenedDate = openedDate;
+        }
+      }
       // Only mark absent if the meal was actually opened today
       if (openedDate == todayStr) {
         SyncService._processedAbsentMeals.add("${globalHostelMode}_${meal}_$todayStr");
@@ -14730,11 +14736,23 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
     List<Map<String, dynamic>> rows = [];
     String dateStr =
         "${_selectedDailyDate.year}-${_selectedDailyDate.month}-${_selectedDailyDate.day}";
-    for (int roomInt = 101; roomInt <= 120; roomInt++) {
-      _addDailyRoomSlots(rows, roomInt.toString(), dateStr);
-    }
-    for (int roomInt = 201; roomInt <= 220; roomInt++) {
-      _addDailyRoomSlots(rows, roomInt.toString(), dateStr);
+    final Set<String> allRoomsSet = <String>{
+      for (int roomInt = 101; roomInt <= 120; roomInt++) roomInt.toString(),
+      for (int roomInt = 201; roomInt <= 220; roomInt++) roomInt.toString(),
+      for (final s in globalRegisteredStudents)
+        if (s.isValid && s.roomNo.trim().isNotEmpty) s.roomNo.trim(),
+    };
+    final List<String> sortedRooms = allRoomsSet.toList()
+      ..sort((a, b) {
+        final int? ai = int.tryParse(a);
+        final int? bi = int.tryParse(b);
+        if (ai != null && bi != null) return ai.compareTo(bi);
+        if (ai != null) return -1;
+        if (bi != null) return 1;
+        return a.compareTo(b);
+      });
+    for (final room in sortedRooms) {
+      _addDailyRoomSlots(rows, room, dateStr);
     }
     if (_dailySearchQuery.isNotEmpty) {
       String q = _dailySearchQuery.toLowerCase();
@@ -14755,9 +14773,10 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
     String dateStr,
   ) {
     var roomStudents = globalRegisteredStudents
-        .where((s) => s.roomNo == room)
+        .where((s) => s.isValid && s.roomNo.trim() == room)
         .toList();
-    for (int i = 0; i < 4; i++) {
+    final int slotCount = math.max(4, roomStudents.length);
+    for (int i = 0; i < slotCount; i++) {
       if (i < roomStudents.length) {
         String name = roomStudents[i].name;
         String key = "${dateStr}_${room}_$name";
@@ -14767,13 +14786,15 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
           if (rec.l == 'P') total += globalTenderPrice;
           if (rec.d == 'P') total += globalTenderPrice;
         }
+        final String lVal = (rec != null && rec.l.trim().isNotEmpty) ? rec.l.trim() : '-';
+        final String dVal = (rec != null && rec.d.trim().isNotEmpty) ? rec.d.trim() : '-';
         rows.add({
           'room': room,
           'name': name,
           'isEmpty': false,
           'hasAttendance': rec != null,
-          'l': rec?.l ?? '-',
-          'd': rec?.d ?? '-',
+          'l': lVal,
+          'd': dVal,
           'total': total,
         });
       } else {
@@ -14993,7 +15014,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
               Color bgColor = index % 2 == 0
                   ? Colors.white
                   : Colors.grey.shade50;
-              bool showDivider = (index + 1) % 4 == 0;
+              bool showDivider = index + 1 < rows.length && rows[index + 1]['room'] != row['room'];
               Widget buildCell(
                 String text,
                 String mealType,
