@@ -1770,6 +1770,8 @@ class SyncService {
     globalAdmins.clear();
     dynamicPolls.clear();
     globalAttendanceMap.clear();
+    globalApiAttendanceMap.clear();
+    _fetchedApiMonths.clear();
     globalMonthlyPaid.clear();
     globalEntryL = false;
     globalEntryD = false;
@@ -1924,6 +1926,50 @@ class SyncService {
       globalSyncTrigger.value++;
     } catch (e) {
       print("Push attendance error: $e");
+    }
+  }
+
+  /// Routes live-day admin edits to Firebase and past-date edits directly to TiDB
+  static Future<bool> saveAdminAttendanceEdit(
+    String rawKey,
+    String roomNo,
+    String studentName,
+    DailyRecord rec,
+  ) async {
+    final safeKey = attendanceSafeKey(rawKey);
+    final now = realTime;
+    final todayStr = "${now.year}-${now.month}-${now.day}";
+    final dateStr = rawKey.split('_').first;
+
+    if (dateStr == todayStr) {
+      globalAttendanceMap[safeKey] = rec;
+      await pushAttendance(safeKey, rec);
+      return true;
+    }
+
+    globalApiAttendanceMap[safeKey] = rec;
+    globalApiAttendanceMap[rawKey] = rec;
+    globalSyncTrigger.value++;
+
+    try {
+      final dio = Dio();
+      dio.options.connectTimeout = const Duration(seconds: 15);
+      dio.options.receiveTimeout = const Duration(seconds: 15);
+      final resp = await dio.post(
+        '$RENDER_API_URL/update-attendance',
+        data: {
+          'mode': globalHostelMode,
+          'date': dateStr,
+          'roomNo': roomNo,
+          'studentName': studentName,
+          'lunchStatus': rec.l,
+          'dinnerStatus': rec.d,
+        },
+      );
+      return resp.data != null && resp.data['success'] == true;
+    } catch (e) {
+      print("Past-date TiDB update error: $e");
+      return false;
     }
   }
 
@@ -14417,6 +14463,33 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
 
     String mealName = mealType == 'L' ? 'Lunch' : 'Dinner';
 
+    Future<void> applyMealEdit(BuildContext sheetCtx, String newStatus) async {
+      Navigator.pop(sheetCtx);
+      final String stamp = newStatus == 'P' ? formatTimeOfDay(realTime.hour, realTime.minute) : '';
+      if (mealType == 'L') {
+        rec.l = newStatus;
+        rec.lTime = stamp;
+      } else {
+        rec.d = newStatus;
+        rec.dTime = stamp;
+      }
+      final bool ok = await SyncService.saveAdminAttendanceEdit(
+        rawKey,
+        roomNo,
+        studentName,
+        rec,
+      );
+      if (!ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Server update failed. Please try again."),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      onUpdated();
+    }
+
     await showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -14497,19 +14570,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                     style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green),
                   ),
                   subtitle: const Text("Student attended this meal"),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    if (mealType == 'L') {
-                      rec.l = 'P';
-                      rec.lTime = formatTimeOfDay(realTime.hour, realTime.minute);
-                    } else {
-                      rec.d = 'P';
-                      rec.dTime = formatTimeOfDay(realTime.hour, realTime.minute);
-                    }
-                    globalAttendanceMap[key] = rec;
-                    await SyncService.pushAttendance(key, rec);
-                    onUpdated();
-                  },
+                  onTap: () => applyMealEdit(ctx, 'P'),
                 ),
                 ListTile(
                   leading: const CircleAvatar(
@@ -14521,19 +14582,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                     style: TextStyle(fontWeight: FontWeight.bold, color: Colors.redAccent),
                   ),
                   subtitle: const Text("Student did not attend this meal"),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    if (mealType == 'L') {
-                      rec.l = 'A';
-                      rec.lTime = '';
-                    } else {
-                      rec.d = 'A';
-                      rec.dTime = '';
-                    }
-                    globalAttendanceMap[key] = rec;
-                    await SyncService.pushAttendance(key, rec);
-                    onUpdated();
-                  },
+                  onTap: () => applyMealEdit(ctx, 'A'),
                 ),
                 ListTile(
                   leading: const CircleAvatar(
@@ -14545,19 +14594,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                     style: TextStyle(fontWeight: FontWeight.w600, color: brandDark),
                   ),
                   subtitle: const Text("Reset to empty slot"),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    if (mealType == 'L') {
-                      rec.l = '';
-                      rec.lTime = '';
-                    } else {
-                      rec.d = '';
-                      rec.dTime = '';
-                    }
-                    globalAttendanceMap[key] = rec;
-                    await SyncService.pushAttendance(key, rec);
-                    onUpdated();
-                  },
+                  onTap: () => applyMealEdit(ctx, ''),
                 ),
               ],
             ),
