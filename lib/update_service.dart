@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
@@ -14,11 +15,14 @@ class AppUpdateService {
   static const String GITHUB_RELEASES_API_URL =
       "https://api.github.com/repos/gecpatanmess/hostel-mess-web/releases/latest";
 
-  static Future<void> checkForUpdate(BuildContext context) async {
-    try {
-      // Web platform doesn't need APK / App Store update logic
-      if (kIsWeb) return;
+  static bool _isChecking = false;
+  static bool _isDialogOpen = false;
+  static String? _shownVersionThisSession;
 
+  static Future<void> checkForUpdate(BuildContext context) async {
+    if (kIsWeb || _isChecking || _isDialogOpen) return;
+    _isChecking = true;
+    try {
       // Get current app version
       final packageInfo = await PackageInfo.fromPlatform();
       final currentVersion = packageInfo.version;
@@ -44,9 +48,9 @@ class AppUpdateService {
           } else {
             data = {};
           }
-          latestVersion = (data['version'] ?? '').toString();
-          apkUrl = (data['apk_url'] ?? '').toString();
-          iosUrl = (data['ios_url'] ?? '').toString();
+          latestVersion = (data['version'] ?? '').toString().trim();
+          apkUrl = (data['apk_url'] ?? '').toString().trim();
+          iosUrl = (data['ios_url'] ?? '').toString().trim();
           isMandatory = data['is_mandatory'] == true;
         }
       } catch (e) {
@@ -68,7 +72,7 @@ class AppUpdateService {
             final assets = response.data['assets'] as List? ?? [];
             for (var a in assets) {
               final name = (a['name'] ?? '').toString().toLowerCase();
-              if (name.endsWith('.apk')) {
+              if (name.endsWith('.apk') && !name.contains('superadmin')) {
                 apkUrl = (a['browser_download_url'] ?? '').toString();
                 break;
               }
@@ -81,10 +85,16 @@ class AppUpdateService {
 
       if (latestVersion.isEmpty || apkUrl.isEmpty) return;
 
-      // Compare versions
-      if (_isUpdateAvailable(currentVersion, latestVersion)) {
-        if (context.mounted) {
-          _showUpdateDialog(
+      apkUrl = await _resolveAbiApkUrl(apkUrl);
+
+      // Compare versions and prevent duplicate stacked or repeated same-session dialogs
+      if (isUpdateAvailable(currentVersion, latestVersion)) {
+        if (_shownVersionThisSession == latestVersion && !isMandatory) {
+          return;
+        }
+        if (context.mounted && !_isDialogOpen) {
+          _shownVersionThisSession = latestVersion;
+          await _showUpdateDialog(
             context: context,
             version: latestVersion,
             apkUrl: apkUrl,
@@ -95,14 +105,37 @@ class AppUpdateService {
       }
     } catch (e) {
       debugPrint("Update check error: $e");
+    } finally {
+      _isChecking = false;
     }
   }
 
-  static bool _isUpdateAvailable(String current, String latest) {
+  /// Picks the device-matching split APK filename when using GitHub split-ABI releases.
+  static Future<String> _resolveAbiApkUrl(String baseUrl) async {
+    if (!Platform.isAndroid || !baseUrl.contains('app-arm64-v8a-release.apk')) {
+      return baseUrl;
+    }
     try {
-      final v1 = current.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-      final v2 = latest.split('.').map((e) => int.tryParse(e) ?? 0).toList();
-      
+      final info = await DeviceInfoPlugin().androidInfo;
+      final abis = info.supportedAbis;
+      if (abis.contains('arm64-v8a')) return baseUrl;
+      if (abis.contains('armeabi-v7a')) {
+        return baseUrl.replaceFirst('app-arm64-v8a-release.apk', 'app-armeabi-v7a-release.apk');
+      }
+      if (abis.contains('x86_64')) {
+        return baseUrl.replaceFirst('app-arm64-v8a-release.apk', 'app-x86_64-release.apk');
+      }
+    } catch (_) {}
+    return baseUrl;
+  }
+
+  static bool isUpdateAvailable(String current, String latest) {
+    try {
+      final cClean = current.split('+').first.replaceAll(RegExp(r'[^0-9.]'), '');
+      final lClean = latest.split('+').first.replaceAll(RegExp(r'[^0-9.]'), '');
+      final v1 = cClean.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+      final v2 = lClean.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+
       for (int i = 0; i < 3; i++) {
         final currentPart = i < v1.length ? v1[i] : 0;
         final latestPart = i < v2.length ? v2[i] : 0;
@@ -113,25 +146,31 @@ class AppUpdateService {
     return false;
   }
 
-  static void _showUpdateDialog({
+  static Future<void> _showUpdateDialog({
     required BuildContext context,
     required String version,
     required String apkUrl,
     required String iosUrl,
     required bool isMandatory,
-  }) {
-    showDialog(
-      context: context,
-      barrierDismissible: !isMandatory,
-      builder: (BuildContext context) {
-        return UpdateDialogWidget(
-          version: version,
-          apkUrl: apkUrl,
-          iosUrl: iosUrl,
-          isMandatory: isMandatory,
-        );
-      },
-    );
+  }) async {
+    if (_isDialogOpen) return;
+    _isDialogOpen = true;
+    try {
+      await showDialog(
+        context: context,
+        barrierDismissible: !isMandatory,
+        builder: (BuildContext context) {
+          return UpdateDialogWidget(
+            version: version,
+            apkUrl: apkUrl,
+            iosUrl: iosUrl,
+            isMandatory: isMandatory,
+          );
+        },
+      );
+    } finally {
+      _isDialogOpen = false;
+    }
   }
 }
 
@@ -297,6 +336,16 @@ class _UpdateDialogWidgetState extends State<UpdateDialogWidget> {
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('Later', style: TextStyle(color: Colors.grey)),
+            ),
+          if (!isDownloading && Platform.isAndroid)
+            TextButton(
+              onPressed: () async {
+                final uri = Uri.parse(widget.apkUrl);
+                if (await canLaunchUrl(uri)) {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+              },
+              child: const Text('Browser'),
             ),
           if (!isDownloading)
             ElevatedButton(
