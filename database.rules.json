@@ -1,0 +1,30 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "otps": {
+      ".read": false,
+      ".write": false
+    },
+    "hostelData_boys": {
+      ".read": true,
+      ".write": true
+    },
+    "hostelData_girls": {
+      ".read": true,
+      ".write": true
+    },
+    "roles": {
+      ".read": true,
+      ".write": true
+    },
+    "super_admin_config": {
+      ".read": true,
+      ".write": true
+    },
+    "system_config": {
+      ".read": true,
+      ".write": true
+    }
+  }
+}

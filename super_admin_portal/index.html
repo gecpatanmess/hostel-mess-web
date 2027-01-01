@@ -333,6 +333,38 @@
             </div>
           </div>
 
+          <!-- ==================== FESTIVE GREETING / ANIMATION CONTROL CARD ==================== -->
+          <div id="cardFestiveGreeting" class="bg-gradient-to-br from-indigo-50 via-white to-amber-50 border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 shadow-sm">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div class="flex items-start gap-3">
+                <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm text-lg">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i>
+                </div>
+                <div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-base sm:text-lg font-bold text-slate-900">Festive Dashboard Animation Control</h3>
+                    <span id="badgeFestiveStatus" class="px-2.5 py-0.5 text-[11px] font-extrabold rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300">
+                      Checking...
+                    </span>
+                  </div>
+                  <p class="text-xs text-slate-600 mt-0.5">
+                    Broadcast a live one-time fireworks animation &amp; dashboard banner to Students &amp; Admins without any APK update.
+                  </p>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 self-start sm:self-auto shrink-0">
+                <button onclick="openFestiveModal()" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition flex items-center gap-2 shadow-sm bg-indigo-600 hover:bg-indigo-700 text-white">
+                  <i class="fa-solid fa-paper-plane"></i>
+                  <span>Send / Manage Greeting</span>
+                </button>
+              </div>
+            </div>
+            <div class="mt-3 pt-3 border-t border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div id="festiveMessagePreview" class="text-slate-700 font-medium truncate">Default: Auto Happy New Year 2027 (Jan 1 until 12:00 AM)</div>
+              <div id="festiveMetaPreview" class="text-[11px] text-indigo-700 font-semibold shrink-0">Target: Both &bull; Plays once per user</div>
+            </div>
+          </div>
+
           <!-- Stats Cards (2-cols on mobile, 4-cols on lg screens) -->
           <div id="overviewStatsGrid" class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div id="cardBoysStudents" class="app-card p-3.5 sm:p-5">
@@ -975,6 +1007,76 @@
         <button id="btnModalMaintenanceAction" onclick="submitMaintenanceToggle()" class="px-5 py-2 text-xs font-bold text-white rounded-xl transition shadow-xs">
           Confirm
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: FESTIVE GREETING / ANIMATION ==================== -->
+  <div id="modalFestiveGreeting" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3 sm:p-4">
+    <div class="w-full max-w-lg bg-white border border-slate-200 rounded-2xl sm:rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
+            <i class="fa-solid fa-wand-magic-sparkles text-base"></i>
+          </div>
+          <div>
+            <h3 class="font-bold text-sm sm:text-base text-slate-900">Send Festive Dashboard Animation</h3>
+            <p class="text-[11px] text-slate-500">Plays full-screen animation once + shows top banner until expiry</p>
+          </div>
+        </div>
+        <button onclick="closeFestiveModal()" class="text-slate-400 hover:text-slate-600 text-lg">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Greeting Title</label>
+          <input id="festiveTitleInput" type="text" class="w-full text-xs p-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="e.g. Happy New Year 2027! 🎉" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Message</label>
+          <textarea id="festiveMessageInput" rows="3" class="w-full text-xs p-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none" placeholder="Wishing you joy, health &amp; great meals all year!"></textarea>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 mb-1">Audience</label>
+            <select id="festiveTargetInput" class="w-full text-xs p-2 border border-slate-200 rounded-xl bg-white">
+              <option value="all">Students + Admins</option>
+              <option value="student">Students Only</option>
+              <option value="admin">Admins Only</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 mb-1">Animation</label>
+            <select id="festiveAnimInput" class="w-full text-xs p-2 border border-slate-200 rounded-xl bg-white">
+              <option value="fireworks">Fireworks + Confetti</option>
+              <option value="confetti">Confetti Only</option>
+              <option value="sparkles">Golden Sparkles</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 mb-1">Active Until</label>
+            <select id="festiveDurationInput" class="w-full text-xs p-2 border border-slate-200 rounded-xl bg-white">
+              <option value="tonight_midnight">Tonight 12:00 AM</option>
+              <option value="hours_24">Next 24 Hours</option>
+              <option value="hours_48">Next 48 Hours</option>
+              <option value="always">Until Turned OFF</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+        <button onclick="turnOffFestiveGreeting()" class="px-3.5 py-2 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl transition">
+          Turn OFF Banner
+        </button>
+        <div class="flex items-center gap-2">
+          <button onclick="closeFestiveModal()" class="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 transition">Cancel</button>
+          <button onclick="saveAndSendFestiveGreeting()" class="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition shadow-xs">
+            Send Live Animation
+          </button>
+        </div>
       </div>
     </div>
   </div>

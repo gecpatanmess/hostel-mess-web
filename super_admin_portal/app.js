@@ -324,7 +324,7 @@ function initAppListeners() {
   listenToAdmins();
   listenToStudents();
   listenToAuditLogs();
-  listenToMaintenanceMode();
+  listenToMaintenanceMode(); listenToFestiveGreeting();
   setScope(currentScope);
 }
 
@@ -333,7 +333,7 @@ function refreshAllData() {
   listenToAdmins();
   listenToStudents();
   listenToAuditLogs();
-  listenToMaintenanceMode();
+  listenToMaintenanceMode(); listenToFestiveGreeting();
   showToast('Real-time data refreshed from Firebase.', 'success');
 }
 
@@ -352,7 +352,8 @@ const defaultRolesSeed = {
       can_students_manage: true,
       can_complaints: true,
       can_manage_complaint_window: true,
-      can_notices: true
+      can_notices: true,
+      can_view_financials: true
     }
   },
   admin: {
@@ -367,7 +368,8 @@ const defaultRolesSeed = {
       can_students_manage: true,
       can_complaints: true,
       can_manage_complaint_window: true,
-      can_notices: true
+      can_notices: true,
+      can_view_financials: true
     }
   },
   mess_committee: {
@@ -382,7 +384,8 @@ const defaultRolesSeed = {
       can_students_manage: false,
       can_complaints: true,
       can_manage_complaint_window: false,
-      can_notices: true
+      can_notices: true,
+      can_view_financials: false
     }
   },
   professor: {
@@ -397,7 +400,8 @@ const defaultRolesSeed = {
       can_students_manage: false,
       can_complaints: true,
       can_manage_complaint_window: true,
-      can_notices: true
+      can_notices: true,
+      can_view_financials: false
     }
   }
 };
@@ -478,7 +482,8 @@ const permissionLabels = {
   can_students_manage: { label: "Student Management (Add/Delete/Rooms)", icon: "fa-user-graduate" },
   can_complaints: { label: "Complaints Access (View Complaints)", icon: "fa-triangle-exclamation" },
   can_manage_complaint_window: { label: "Complaint Schedule & Window (Open/Close Dates)", icon: "fa-calendar-check" },
-  can_notices: { label: "Notice Board (Broadcast & Delete Notices)", icon: "fa-bullhorn" }
+  can_notices: { label: "Notice Board (Broadcast & Delete Notices)", icon: "fa-bullhorn" },
+  can_view_financials: { label: "View Money / Bills / Payments (₹)", icon: "fa-indian-rupee-sign" }
 };
 
 const defaultStandardPerms = {
@@ -491,7 +496,8 @@ const defaultStandardPerms = {
   can_students_manage: { label: "Student Management (Add/Delete/Rooms)", icon: "fa-user-graduate", checked: false },
   can_complaints: { label: "Complaints Access (View Complaints)", icon: "fa-triangle-exclamation", checked: true },
   can_manage_complaint_window: { label: "Complaint Schedule & Window (Open/Close Dates)", icon: "fa-calendar-check", checked: false },
-  can_notices: { label: "Notice Board (Broadcast & Delete Notices)", icon: "fa-bullhorn", checked: true }
+  can_notices: { label: "Notice Board (Broadcast & Delete Notices)", icon: "fa-bullhorn", checked: true },
+  can_view_financials: { label: "View Money / Bills / Payments (₹)", icon: "fa-indian-rupee-sign", checked: false }
 };
 
 let modalPermsState = JSON.parse(JSON.stringify(defaultStandardPerms));
@@ -1690,7 +1696,7 @@ function showToast(message, type = 'info') {
 
 // Start application
 window.addEventListener('DOMContentLoaded', () => {
-  listenToMaintenanceMode();
+  listenToMaintenanceMode(); listenToFestiveGreeting();
   checkAuthStatus();
 });
 
@@ -1864,5 +1870,144 @@ async function submitMaintenanceToggle() {
   } catch (err) {
     console.error("Maintenance toggle error:", err);
     showToast("Error updating maintenance status: " + err.message, "error");
+  }
+}
+
+// ==================== FESTIVE DASHBOARD ANIMATION CONTROL ====================
+
+let currentFestiveConfig = null;
+
+function listenToFestiveGreeting() {
+  db.ref('system_config/festival_greeting').on('value', snap => {
+    currentFestiveConfig = snap.val();
+    updateFestiveUI();
+  });
+}
+
+function updateFestiveUI() {
+  const badge = document.getElementById('badgeFestiveStatus');
+  const preview = document.getElementById('festiveMessagePreview');
+  const meta = document.getElementById('festiveMetaPreview');
+  if (!badge || !preview || !meta) return;
+
+  const nowMs = Date.now();
+  const today = new Date(nowMs);
+  const isBuiltinNewYear = today.getFullYear() === 2027 && today.getMonth() === 0 && today.getDate() === 1;
+
+  if (currentFestiveConfig && currentFestiveConfig.active === true) {
+    const exp = Number(currentFestiveConfig.expiresAtMs || 0);
+    if (exp > 0 && nowMs >= exp) {
+      badge.className = "px-2.5 py-0.5 text-[11px] font-extrabold rounded-full bg-slate-100 text-slate-600 border border-slate-200";
+      badge.textContent = "Expired";
+      preview.textContent = (currentFestiveConfig.title || "Festive Greeting") + " (Expired)";
+      meta.textContent = "Ended automatically";
+      return;
+    }
+    badge.className = "px-2.5 py-0.5 text-[11px] font-extrabold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300";
+    badge.textContent = "🎉 LIVE Now";
+    preview.textContent = `${currentFestiveConfig.title || ''} — ${currentFestiveConfig.message || ''}`;
+    const expText = exp > 0 ? new Date(exp).toLocaleString() : "Until manually turned OFF";
+    meta.textContent = `Target: ${(currentFestiveConfig.target || 'all').toUpperCase()} • Ends: ${expText}`;
+  } else if (currentFestiveConfig && currentFestiveConfig.active === false && currentFestiveConfig.suppressBuiltInNewYear2027) {
+    badge.className = "px-2.5 py-0.5 text-[11px] font-extrabold rounded-full bg-slate-100 text-slate-600 border border-slate-200";
+    badge.textContent = "OFF";
+    preview.textContent = "No festive greeting currently active on dashboards.";
+    meta.textContent = "Click 'Send / Manage Greeting' anytime to launch";
+  } else if (isBuiltinNewYear) {
+    badge.className = "px-2.5 py-0.5 text-[11px] font-extrabold rounded-full bg-amber-100 text-amber-900 border border-amber-300";
+    badge.textContent = "🎆 Auto Jan 1 LIVE";
+    preview.textContent = "Happy New Year 2027! 🎉 — Built-in Jan 1 greeting active";
+    meta.textContent = "Target: Both • Plays once • Ends 12:00 AM tonight";
+  } else {
+    badge.className = "px-2.5 py-0.5 text-[11px] font-extrabold rounded-full bg-slate-100 text-slate-600 border border-slate-200";
+    badge.textContent = "OFF";
+    preview.textContent = "No festive greeting currently active on dashboards.";
+    meta.textContent = "Click 'Send / Manage Greeting' anytime to launch";
+  }
+}
+
+function openFestiveModal() {
+  const modal = document.getElementById('modalFestiveGreeting');
+  if (!modal) return;
+  const titleEl = document.getElementById('festiveTitleInput');
+  const msgEl = document.getElementById('festiveMessageInput');
+  const targetEl = document.getElementById('festiveTargetInput');
+  const animEl = document.getElementById('festiveAnimInput');
+
+  if (titleEl) {
+    titleEl.value = (currentFestiveConfig && currentFestiveConfig.title) || "Happy New Year 2027! 🎉";
+  }
+  if (msgEl) {
+    msgEl.value = (currentFestiveConfig && currentFestiveConfig.message) || "Wishing you joy, health & great meals all year! — GEC Patan Hostel Mess";
+  }
+  if (targetEl) {
+    targetEl.value = (currentFestiveConfig && currentFestiveConfig.target) || "all";
+  }
+  if (animEl) {
+    animEl.value = (currentFestiveConfig && currentFestiveConfig.animationType) || "fireworks";
+  }
+  modal.classList.remove('hidden');
+}
+
+function closeFestiveModal() {
+  const modal = document.getElementById('modalFestiveGreeting');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function saveAndSendFestiveGreeting() {
+  const title = (document.getElementById('festiveTitleInput')?.value || "").trim() || "Happy New Year 2027! 🎉";
+  const message = (document.getElementById('festiveMessageInput')?.value || "").trim();
+  const target = document.getElementById('festiveTargetInput')?.value || "all";
+  const animationType = document.getElementById('festiveAnimInput')?.value || "fireworks";
+  const durationKey = document.getElementById('festiveDurationInput')?.value || "tonight_midnight";
+
+  let expiresAtMs = 0;
+  const now = new Date();
+  if (durationKey === "tonight_midnight") {
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    expiresAtMs = midnight.getTime();
+  } else if (durationKey === "hours_24") {
+    expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
+  } else if (durationKey === "hours_48") {
+    expiresAtMs = Date.now() + 48 * 60 * 60 * 1000;
+  }
+
+  closeFestiveModal();
+  try {
+    await db.ref('system_config/festival_greeting').set({
+      id: 'fest_' + Date.now(),
+      active: true,
+      title,
+      message,
+      target,
+      animationType,
+      expiresAtMs,
+      suppressBuiltInNewYear2027: false,
+      updated_at: new Date().toISOString(),
+      updated_by: currentSessionUser || "Super Admin"
+    });
+    logAudit("FESTIVE_GREETING_SENT", `Sent festive greeting '${title}' to ${target}.`);
+    showToast("Festive animation & banner sent live to dashboards!", "success");
+  } catch (err) {
+    console.error("Send festive greeting error:", err);
+    showToast("Failed to send greeting: " + err.message, "error");
+  }
+}
+
+async function turnOffFestiveGreeting() {
+  closeFestiveModal();
+  try {
+    await db.ref('system_config/festival_greeting').set({
+      active: false,
+      suppressBuiltInNewYear2027: true,
+      updated_at: new Date().toISOString(),
+      updated_by: currentSessionUser || "Super Admin"
+    });
+    logAudit("FESTIVE_GREETING_OFF", "Super Admin turned OFF festive dashboard banner.");
+    showToast("Festive greeting turned OFF.", "success");
+  } catch (err) {
+    console.error("Turn off festive greeting error:", err);
+    showToast("Failed to turn off greeting: " + err.message, "error");
   }
 }

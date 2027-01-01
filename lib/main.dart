@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'dart:async';
 import 'notification_service.dart';
+import 'festive_greeting.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:responsive_framework/responsive_framework.dart';
@@ -39,7 +40,7 @@ Future<void> fetchAttendanceMonth(int year, int month) async {
     dio.options.receiveTimeout = const Duration(seconds: 10);
     dio.options.sendTimeout = const Duration(seconds: 10);
     final response = await dio.get(
-      '$RENDER_API_URL/attendance-history?year=$year&month=$month&mode=$globalHostelMode',
+      '$RENDER_API_URL/attendance-history?year=$year&month=$month&mode=$globalHostelMode&strict=1',
     );
     if (response.data != null && response.data['success'] == true) {
       List data = response.data['data'];
@@ -62,6 +63,19 @@ Future<void> fetchAttendanceMonth(int year, int month) async {
     }
   } catch (e) {
     print("API Error: $e");
+  }
+}
+
+/// Fetches the previous [monthsBack] calendar months, crossing year boundaries (e.g. Jan 2027 -> Dec 2026).
+Future<void> fetchRecentAttendanceMonths(
+  DateTime anchor, {
+  int monthsBack = 6,
+  bool Function()? shouldContinue,
+}) async {
+  for (int offset = 1; offset <= monthsBack; offset++) {
+    if (shouldContinue != null && !shouldContinue()) break;
+    final target = DateTime(anchor.year, anchor.month - offset, 1);
+    await fetchAttendanceMonth(target.year, target.month);
   }
 }
 
@@ -1024,6 +1038,7 @@ Map<String, RoleDefinition> globalRoles = {
       'can_manage_complaint_window': true,
       'can_notices': true,
       'can_manage_admins': true,
+      'can_view_financials': true,
     },
   ),
   'admin': RoleDefinition(
@@ -1041,6 +1056,7 @@ Map<String, RoleDefinition> globalRoles = {
       'can_manage_complaint_window': true,
       'can_notices': true,
       'can_manage_admins': true,
+      'can_view_financials': true,
     },
   ),
   'mess_committee': RoleDefinition(
@@ -1058,6 +1074,7 @@ Map<String, RoleDefinition> globalRoles = {
       'can_manage_complaint_window': false,
       'can_notices': true,
       'can_manage_admins': false,
+      'can_view_financials': false,
     },
   ),
   'professor': RoleDefinition(
@@ -1075,6 +1092,7 @@ Map<String, RoleDefinition> globalRoles = {
       'can_manage_complaint_window': true,
       'can_notices': true,
       'can_manage_admins': false,
+      'can_view_financials': false,
     },
   ),
 };
@@ -1291,6 +1309,11 @@ bool wasDinnerOpenedToday() {
   final todayStr = "${now.year}-${now.month}-${now.day}";
   return globalDinnerOpenedDate == todayStr;
 }
+
+const int maxStudentsPerRoom = 40;
+const int lunchPassCutoffHour = 15; // 3:00 PM
+
+bool isLunchPassExpired() => realTime.hour >= lunchPassCutoffHour;
 
 bool isPastLunchCloseTime() {
   final now = realTime;
@@ -1706,6 +1729,12 @@ num calculatePayableBill(int presentMealsCount) {
   num actualBill = presentMealsCount * globalTenderPrice;
   num minBill = 44 * globalTenderPrice;
   return math.max(actualBill, minBill);
+}
+
+String formatHalfDayCount(int mealsCount) {
+  final double days = mealsCount / 2.0;
+  if (days % 1 == 0) return days.toInt().toString();
+  return days.toStringAsFixed(1);
 }
 
 class SyncService {
@@ -2290,6 +2319,55 @@ class SyncService {
       globalSyncTrigger.value++;
     } catch (e) {
       print("Update student targeted error: $e");
+    }
+  }
+
+  /// Safely locates the student's actual Firebase key and updates only photoUrl (no array shift risk)
+  static Future<bool> updateStudentPhotoUrl(
+    String roomNo,
+    String name,
+    String photoUrl,
+  ) async {
+    try {
+      final cleanRoom = roomNo.trim().toLowerCase();
+      final cleanName = name.trim().toLowerCase();
+      final snap = await _dbRef.child('students').get();
+      if (snap.exists && snap.value != null) {
+        final raw = snap.value;
+        if (raw is List) {
+          for (int i = 0; i < raw.length; i++) {
+            final item = raw[i];
+            if (item is Map &&
+                (item['roomNo'] ?? '').toString().trim().toLowerCase() == cleanRoom &&
+                (item['name'] ?? '').toString().trim().toLowerCase() == cleanName) {
+              await _dbRef.child('students').child(i.toString()).update({'photoUrl': photoUrl});
+              break;
+            }
+          }
+        } else if (raw is Map) {
+          for (final entry in raw.entries) {
+            final item = entry.value;
+            if (item is Map &&
+                (item['roomNo'] ?? '').toString().trim().toLowerCase() == cleanRoom &&
+                (item['name'] ?? '').toString().trim().toLowerCase() == cleanName) {
+              await _dbRef.child('students').child(entry.key.toString()).update({'photoUrl': photoUrl});
+              break;
+            }
+          }
+        }
+      }
+      for (final s in globalRegisteredStudents) {
+        if (s.roomNo.trim().toLowerCase() == cleanRoom &&
+            s.name.trim().toLowerCase() == cleanName) {
+          s.photoUrl = photoUrl;
+        }
+      }
+      await saveRegisteredStudents();
+      globalSyncTrigger.value++;
+      return true;
+    } catch (e) {
+      print("Update student photoUrl error: $e");
+      return false;
     }
   }
 
@@ -3645,10 +3723,10 @@ class _LoginScreenState extends State<LoginScreen> {
           );
           return;
         }
-        if (roomStudents.length >= 4) {
+        if (roomStudents.length >= maxStudentsPerRoom) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('This room is full (Max 4 students).'),
+              content: Text('This room is full (Max $maxStudentsPerRoom students).'),
               backgroundColor: Colors.redAccent,
             ),
           );
@@ -4237,11 +4315,11 @@ class _LoginScreenState extends State<LoginScreen> {
         // Upgrade legacy plaintext to hash
         existingStudent.pin = hashedTypedPin;
       }
-      if (roomStudents.length >= 4) {
+      if (roomStudents.length >= maxStudentsPerRoom) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text(
-              'This room is full (Max 4 students).',
+              'This room is full (Max $maxStudentsPerRoom students).',
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
             backgroundColor: Colors.redAccent,
@@ -6363,10 +6441,18 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   StreamSubscription? _studentsStreamSub;
   Timer? _evictionPollTimer;
   Timer? _autoCloseStudentTimer;
+  bool _lastLunchPassExpired = isLunchPassExpired();
+  String? _currentPhotoUrl;
+  bool _showPhotoUploadBanner = false;
+  bool _isUploadingPhoto = false;
+  final ImagePicker _profilePicker = ImagePicker();
+  static const String _photoBannerPrefKey = 'dismissed_photo_upload_banner_v1';
 
   @override
   void initState() {
     super.initState();
+    _currentPhotoUrl = widget.photoUrl;
+    _loadPhotoBannerVisibility();
     globalStudentSuffix = "_${widget.roomNo}_${widget.name}";
     globalSyncTrigger.addListener(_onSync); // Auto-refresh when dashboard opens
     _initDirectStudentListener();
@@ -6406,7 +6492,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           changed = true;
         }
       }
-      
+
+      final bool passExpiredNow = isLunchPassExpired();
+      if (passExpiredNow != _lastLunchPassExpired) {
+        _lastLunchPassExpired = passExpiredNow;
+        changed = true;
+      }
+
       if (changed && mounted) {
         setState(() {});
       }
@@ -6424,12 +6516,14 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           _isFetchingData = false;
         });
       }
-      // Fetch past months lazily in background without blocking UI
+      // Fetch past months lazily across year boundaries without blocking UI
       Future.microtask(() async {
-        for (int m = now.month - 1; m >= 1; m--) {
-          if (!mounted) break;
-          await fetchAttendanceMonth(now.year, m);
-        }
+        await fetchRecentAttendanceMonths(
+          now,
+          monthsBack: 6,
+          shouldContinue: () => mounted,
+        );
+        if (mounted) setState(() {});
       });
     });
   }
@@ -6502,7 +6596,203 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
   void _onSync() {
     _verifyStudentStillExists();
+    try {
+      final matched = globalRegisteredStudents.firstWhere(
+        (s) =>
+            s.name.trim().toLowerCase() == widget.name.trim().toLowerCase() &&
+            s.roomNo.trim().toLowerCase() == widget.roomNo.trim().toLowerCase(),
+      );
+      if (matched.photoUrl != null &&
+          matched.photoUrl!.isNotEmpty &&
+          matched.photoUrl != _currentPhotoUrl &&
+          !_isUploadingPhoto) {
+        _currentPhotoUrl = matched.photoUrl;
+      }
+    } catch (_) {}
     if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPhotoBannerVisibility() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final dismissed = prefs.getBool(_photoBannerPrefKey) ?? false;
+      if (!dismissed && mounted) {
+        setState(() => _showPhotoUploadBanner = true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _dismissPhotoBanner() async {
+    setState(() => _showPhotoUploadBanner = false);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_photoBannerPrefKey, true);
+    } catch (_) {}
+  }
+
+  Future<void> _pickAndUploadProfilePhoto() async {
+    if (_isUploadingPhoto) return;
+    final ImageSource? source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                "Update Profile Photo",
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: brandDark),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                leading: const Icon(Icons.photo_library, color: brandGreen),
+                title: const Text("Choose from Gallery"),
+                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+              ),
+              if (!kIsWeb)
+                ListTile(
+                  leading: const Icon(Icons.camera_alt, color: brandGreen),
+                  title: const Text("Take a Photo"),
+                  onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    try {
+      final XFile? picked = await _profilePicker.pickImage(
+        source: source,
+        imageQuality: 70,
+        maxWidth: 450,
+      );
+      if (picked == null || !mounted) return;
+
+      final CroppedFile? cropped = await ImageCropper().cropImage(
+        sourcePath: picked.path,
+        maxWidth: 400,
+        maxHeight: 400,
+        compressQuality: 70,
+        aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
+        uiSettings: [
+          AndroidUiSettings(
+            toolbarTitle: 'Crop & Adjust Photo',
+            toolbarColor: brandGreen,
+            toolbarWidgetColor: Colors.white,
+            initAspectRatio: CropAspectRatioPreset.square,
+            lockAspectRatio: true,
+          ),
+          IOSUiSettings(title: 'Crop & Adjust Photo'),
+          WebUiSettings(
+            context: context,
+            presentStyle: WebPresentStyle.dialog,
+            size: const CropperSize(width: 400, height: 400),
+          ),
+        ],
+      );
+      if (cropped == null || !mounted) return;
+
+      setState(() => _isUploadingPhoto = true);
+      final bytes = await cropped.readAsBytes();
+      final base64Image = "data:image/jpeg;base64,${base64Encode(bytes)}";
+
+      final dio = Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 25),
+        receiveTimeout: const Duration(seconds: 25),
+      ));
+      final resp = await dio.post(
+        '$RENDER_API_URL/upload-student-photo',
+        data: {
+          'mode': globalHostelMode,
+          'roomNo': widget.roomNo,
+          'studentName': widget.name,
+          'imageBase64': base64Image,
+          'oldPhotoUrl': _currentPhotoUrl ?? '',
+        },
+      );
+
+      final String? uploadedUrl =
+          (resp.data != null && resp.data['success'] == true)
+              ? resp.data['photoUrl']?.toString()
+              : null;
+
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        throw Exception(resp.data?['message'] ?? 'Upload failed');
+      }
+
+      await SyncService.updateStudentPhotoUrl(widget.roomNo, widget.name, uploadedUrl);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('photoPath', uploadedUrl);
+      await prefs.setString('last_student_photo', uploadedUrl);
+
+      if (mounted) {
+        setState(() {
+          _currentPhotoUrl = uploadedUrl;
+          _isUploadingPhoto = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Profile photo updated successfully!"),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isUploadingPhoto = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Could not upload photo. Please check internet and try again."),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _buildStudentAvatar({required double radius, bool showCameraBadge = false}) {
+    final ImageProvider? provider = getSafeImageProvider(_currentPhotoUrl);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        CircleAvatar(
+          radius: radius,
+          backgroundColor: Colors.white24,
+          backgroundImage: provider,
+          child: _isUploadingPhoto
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
+                )
+              : (provider == null
+                  ? Icon(Icons.person, color: Colors.white, size: radius * 1.1)
+                  : null),
+        ),
+        if (showCameraBadge && !_isUploadingPhoto)
+          Positioned(
+            right: -2,
+            bottom: -2,
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(color: Colors.black.withValues(alpha: 0.2), blurRadius: 4),
+                ],
+              ),
+              child: const Icon(Icons.camera_alt, size: 13, color: brandGreen),
+            ),
+          ),
+      ],
+    );
   }
 
   void _verifyStudentStillExists() async {
@@ -6713,7 +7003,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                               ),
                             ),
                           ),
-                          if (todayRecord.l == 'P')
+                          if (todayRecord.l == 'P' && !isLunchPassExpired())
                             InkWell(
                               onTap: () {
                                 Navigator.push(
@@ -6721,7 +7011,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                                   MaterialPageRoute(
                                     builder: (_) => MealPassScreen(
                                       mealName: 'Lunch',
-                                      photoUrl: widget.photoUrl,
+                                      photoUrl: _currentPhotoUrl,
                                       name: widget.name,
                                       roomNo: widget.roomNo,
                                     ),
@@ -6798,17 +7088,19 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                                   setState(() => _lunchMsgVisible = false);
                               },
                             );
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => MealPassScreen(
-                                  mealName: 'Lunch',
-                                  photoUrl: widget.photoUrl,
-                                  name: widget.name,
-                                  roomNo: widget.roomNo,
+                            if (!isLunchPassExpired()) {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => MealPassScreen(
+                                    mealName: 'Lunch',
+                                    photoUrl: _currentPhotoUrl,
+                                    name: widget.name,
+                                    roomNo: widget.roomNo,
+                                  ),
                                 ),
-                              ),
-                            );
+                              );
+                            }
                           },
                         ),
                         TextButton.icon(
@@ -6905,7 +7197,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                                   MaterialPageRoute(
                                     builder: (_) => MealPassScreen(
                                       mealName: 'Dinner',
-                                      photoUrl: widget.photoUrl,
+                                      photoUrl: _currentPhotoUrl,
                                       name: widget.name,
                                       roomNo: widget.roomNo,
                                     ),
@@ -6987,7 +7279,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                               MaterialPageRoute(
                                 builder: (_) => MealPassScreen(
                                   mealName: 'Dinner',
-                                  photoUrl: widget.photoUrl,
+                                  photoUrl: _currentPhotoUrl,
                                   name: widget.name,
                                   roomNo: widget.roomNo,
                                 ),
@@ -7099,13 +7391,23 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     );
   }
 
+  Future<void> _changeAttendanceMonth(int delta) async {
+    final target = DateTime(_attendanceMonth.year, _attendanceMonth.month + delta, 1);
+    setState(() {
+      _attendanceMonth = target;
+    });
+    await fetchAttendanceMonth(target.year, target.month);
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   Widget _buildAttendanceCard() {
     String suffix = "_${widget.roomNo}_${widget.name}";
     int currentMonth = _attendanceMonth.month;
     int currentYear = _attendanceMonth.year;
-    int presentDays = 0;
-    int absentDays = 0;
     int pMeals = 0;
+    int aMeals = 0;
     forEachMergedAttendance((key, rec) {
       if (!key.endsWith(suffix)) return;
       String datePart = key.split('_')[0];
@@ -7114,20 +7416,24 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       int y = int.tryParse(parts[0]) ?? 0;
       int m = int.tryParse(parts[1]) ?? 0;
       if (y != currentYear || m != currentMonth) return;
-      bool dayPresent = (rec.l == 'P' || rec.d == 'P');
-      if (dayPresent) {
-        presentDays++;
-      } else {
-        absentDays++;
+      if (rec.l == 'P') {
+        pMeals++;
+      } else if (rec.l == 'A') {
+        aMeals++;
       }
-      if (rec.l == 'P') pMeals++;
-      if (rec.d == 'P') pMeals++;
+      if (rec.d == 'P') {
+        pMeals++;
+      } else if (rec.d == 'A') {
+        aMeals++;
+      }
     });
     num actualBill = pMeals * globalTenderPrice;
     num payableBill = 0;
-    if (presentDays > 0 || absentDays > 0) {
+    if (pMeals > 0 || aMeals > 0) {
       payableBill = calculatePayableBill(pMeals);
     }
+    final String presentDaysDisplay = formatHalfDayCount(pMeals);
+    final String absentDaysDisplay = formatHalfDayCount(aMeals);
     String paymentKey =
         "$currentYear-${currentMonth}_${widget.roomNo}_${widget.name}";
     num paidAmount = globalMonthlyPaid[paymentKey] ?? 0;
@@ -7187,13 +7493,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         size: 16,
                         color: brandGreen,
                       ),
-                      onPressed: () => setState(() {
-                        _attendanceMonth = DateTime(
-                          _attendanceMonth.year,
-                          _attendanceMonth.month - 1,
-                          1,
-                        );
-                      }),
+                      onPressed: () => _changeAttendanceMonth(-1),
                     ),
                     Text(
                       "$monthName $currentYear",
@@ -7208,13 +7508,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         size: 16,
                         color: brandGreen,
                       ),
-                      onPressed: () => setState(() {
-                        _attendanceMonth = DateTime(
-                          _attendanceMonth.year,
-                          _attendanceMonth.month + 1,
-                          1,
-                        );
-                      }),
+                      onPressed: () => _changeAttendanceMonth(1),
                     ),
                   ],
                 ),
@@ -7226,16 +7520,18 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 Expanded(
                   child: _buildStatBox(
                     "Present",
-                    "$presentDays Days",
+                    "$presentDaysDisplay ${(pMeals == 1 || pMeals == 2) ? 'Day' : 'Days'}",
                     Colors.green,
+                    subtext: "($pMeals ${pMeals == 1 ? 'Meal' : 'Meals'})",
                   ),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
                   child: _buildStatBox(
                     "Absent",
-                    "$absentDays Days",
+                    "$absentDaysDisplay ${(aMeals == 1 || aMeals == 2) ? 'Cut' : 'Cuts'}",
                     Colors.redAccent,
+                    subtext: "($aMeals Missed)",
                   ),
                 ),
               ],
@@ -7663,6 +7959,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                   String monthKey = "${globalHostelMode}_${now.year}-${now.month}";
                   _fetchedApiMonths.remove(monthKey);
                   await fetchAttendanceMonth(now.year, now.month);
+                  if (_attendanceMonth.year != now.year || _attendanceMonth.month != now.month) {
+                    String selectedKey = "${globalHostelMode}_${_attendanceMonth.year}-${_attendanceMonth.month}";
+                    _fetchedApiMonths.remove(selectedKey);
+                    await fetchAttendanceMonth(_attendanceMonth.year, _attendanceMonth.month);
+                  }
                   await SyncService.fetchNow();
                   if (mounted) {
                     setState(() {});
@@ -7693,20 +7994,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                     ),
                   ),
                   accountEmail: Text("Room: ${widget.roomNo}"),
-                  currentAccountPicture: CircleAvatar(
-                    child:
-                        (widget.photoUrl != null && widget.photoUrl!.isNotEmpty)
-                        ? ClipOval(
-                            child: Image.network(
-                              widget.photoUrl!,
-                              fit: BoxFit.cover,
-                              width: 120,
-                              height: 120,
-                              errorBuilder: (context, error, stackTrace) =>
-                                  const Icon(Icons.person, color: Colors.white),
-                            ),
-                          )
-                        : const Icon(Icons.person, color: Colors.white),
+                  currentAccountPicture: GestureDetector(
+                    onTap: _pickAndUploadProfilePhoto,
+                    child: _buildStudentAvatar(radius: 34, showCameraBadge: true),
                   ),
                 ),
                 ListTile(
@@ -7745,7 +8035,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                         builder: (context) => StudentComplaintsScreen(
                           name: widget.name,
                           roomNo: widget.roomNo,
-                          photoUrl: widget.photoUrl,
+                          photoUrl: _currentPhotoUrl,
                         ),
                       ),
                     );
@@ -7785,6 +8075,51 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           ),
           body: Column(
             children: [
+              FestiveGreetingBanner(
+                role: 'student',
+                nowProvider: () => realTime,
+              ),
+              if (_showPhotoUploadBanner)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.red.shade300),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.05),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.photo_camera_outlined, color: Colors.red, size: 20),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          "તમે તમારો પ્રોફાઇલ ફોટો ☰ મેનુમાં જઈને પ્રોફાઇલ પર ક્લિક કરીને અપલોડ અને ક્રોપ કરી શકો છો.",
+                          style: TextStyle(
+                            color: Colors.red,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.red, size: 20),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: _dismissPhotoBanner,
+                      ),
+                    ],
+                  ),
+                ),
               // Responsive Profile Header
               Container(
                 padding: const EdgeInsets.all(24),
@@ -7804,26 +8139,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 ),
                 child: Row(
                   children: [
-                    CircleAvatar(
-                      radius: 36,
-                      child:
-                          (widget.photoUrl != null &&
-                              widget.photoUrl!.isNotEmpty)
-                          ? ClipOval(
-                              child: Image.network(
-                                widget.photoUrl!,
-                                fit: BoxFit.cover,
-                                width: 120,
-                                height: 120,
-                                errorBuilder: (context, error, stackTrace) =>
-                                    const Icon(
-                                      Icons.person,
-                                      color: Colors.white,
-                                    ),
-                              ),
-                            )
-                          : const Icon(Icons.person, color: Colors.white),
-                    ),
+                    _buildStudentAvatar(radius: 36),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
@@ -7928,6 +8244,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
               ),
             ],
           ),
+        ),
+        FestiveOverlayLayer(
+          role: 'student',
+          nowProvider: () => realTime,
         ),
         if (_isFetchingData)
           Container(
@@ -8050,12 +8370,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           _isFetchingData = false;
         });
       }
-      // Fetch past months lazily in background for dues and reports
+      // Fetch past months lazily across year boundaries for dues and reports
       Future.microtask(() async {
-        for (int m = now.month - 1; m >= 1; m--) {
-          if (!mounted) break;
-          await fetchAttendanceMonth(now.year, m);
-        }
+        await fetchRecentAttendanceMonths(
+          now,
+          monthsBack: 6,
+          shouldContinue: () => mounted,
+        );
         if (mounted) setState(() {});
       });
     });
@@ -8686,7 +9007,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         })(),
         ...(() {
           var dues = _getPendingDues();
-          if (dues.isEmpty || (!checkAdminPermission(widget.phone, 'can_students_manage') && !checkAdminPermission(widget.phone, 'can_attendance'))) return <Widget>[const SizedBox.shrink()];
+          if (dues.isEmpty ||
+              !checkAdminPermission(widget.phone, 'can_view_financials') ||
+              (!checkAdminPermission(widget.phone, 'can_students_manage') &&
+                  !checkAdminPermission(widget.phone, 'can_attendance'))) {
+            return <Widget>[const SizedBox.shrink()];
+          }
           return <Widget>[
             Card(
               color: Colors.white,
@@ -9382,6 +9708,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final num dinnerTenderAmount = dinnerPresent * globalTenderPrice;
     final int totalMealsToday = lunchPresent + dinnerPresent;
     final num totalTenderAmount = lunchTenderAmount + dinnerTenderAmount;
+    final bool canViewFinancials = checkAdminPermission(widget.phone, 'can_view_financials');
 
     return Card(
       color: Colors.white,
@@ -9673,47 +10000,48 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           ],
                         ),
                       ),
-                      InkWell(
-                        onTap: () => _showEditTenderPriceDialog(),
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Text(
-                                    "Today's Tender Bill",
-                                    style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w600),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Icon(Icons.edit, size: 11, color: Colors.amber[300]),
-                                ],
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                "₹${formatTenderPrice(totalTenderAmount)}",
-                                style: const TextStyle(
-                                  color: Color(0xFFFBBF24),
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
+                      if (canViewFinancials)
+                        InkWell(
+                          onTap: () => _showEditTenderPriceDialog(),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Text(
+                                      "Today's Tender Bill",
+                                      style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(Icons.edit, size: 11, color: Colors.amber[300]),
+                                  ],
                                 ),
-                              ),
-                              Text(
-                                "@ ₹${formatTenderPrice(globalTenderPrice)}/meal (₹${formatTenderPrice(globalTenderPrice * 2)}/day)",
-                                style: const TextStyle(color: Colors.white70, fontSize: 9.5, fontWeight: FontWeight.w500),
-                              ),
-                            ],
+                                const SizedBox(height: 2),
+                                Text(
+                                  "₹${formatTenderPrice(totalTenderAmount)}",
+                                  style: const TextStyle(
+                                    color: Color(0xFFFBBF24),
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                Text(
+                                  "@ ₹${formatTenderPrice(globalTenderPrice)}/meal (₹${formatTenderPrice(globalTenderPrice * 2)}/day)",
+                                  style: const TextStyle(color: Colors.white70, fontSize: 9.5, fontWeight: FontWeight.w500),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -9727,12 +10055,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          "🥪 Lunch: $lunchPresent (₹${formatTenderPrice(lunchTenderAmount)})",
+                          canViewFinancials
+                              ? "🥪 Lunch: $lunchPresent (₹${formatTenderPrice(lunchTenderAmount)})"
+                              : "🥪 Lunch: $lunchPresent",
                           style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                         Container(width: 1, height: 12, color: Colors.white24),
                         Text(
-                          "🍛 Dinner: $dinnerPresent (₹${formatTenderPrice(dinnerTenderAmount)})",
+                          canViewFinancials
+                              ? "🍛 Dinner: $dinnerPresent (₹${formatTenderPrice(dinnerTenderAmount)})"
+                              : "🍛 Dinner: $dinnerPresent",
                           style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                         Container(width: 1, height: 12, color: Colors.white24),
@@ -9807,21 +10139,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             ],
                           ),
                         ],
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: brandGreen.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(6),
+                        if (canViewFinancials) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: brandGreen.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text("Lunch Total:", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: brandDark)),
+                                Text("₹$lunchTenderAmount", style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: brandGreen)),
+                              ],
+                            ),
                           ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text("Lunch Total:", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: brandDark)),
-                              Text("₹$lunchTenderAmount", style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: brandGreen)),
-                            ],
-                          ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -9884,21 +10218,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             ],
                           ),
                         ],
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF2563EB).withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(6),
+                        if (canViewFinancials) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF2563EB).withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text("Dinner Total:", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: brandDark)),
+                                Text("₹$dinnerTenderAmount", style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF2563EB))),
+                              ],
+                            ),
                           ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text("Dinner Total:", style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: brandDark)),
-                              Text("₹$dinnerTenderAmount", style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF2563EB))),
-                            ],
-                          ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -12119,6 +12455,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   String monthKey = "${globalHostelMode}_${now.year}-${now.month}";
                   _fetchedApiMonths.remove(monthKey);
                   await fetchAttendanceMonth(now.year, now.month);
+                  final prevMonth = DateTime(now.year, now.month - 1, 1);
+                  _fetchedApiMonths.remove("${globalHostelMode}_${prevMonth.year}-${prevMonth.month}");
+                  await fetchAttendanceMonth(prevMonth.year, prevMonth.month);
                   await SyncService.fetchNow();
                   if (mounted) {
                     setState(() {});
@@ -12420,6 +12759,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ),
           body: Column(
             children: [
+              FestiveGreetingBanner(
+                role: 'admin',
+                nowProvider: () => realTime,
+              ),
               // Responsive Profile Header
               Container(
                 padding: const EdgeInsets.all(24),
@@ -12516,6 +12859,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               ),
             ],
           ),
+        ),
+        FestiveOverlayLayer(
+          role: 'admin',
+          nowProvider: () => realTime,
         ),
         if (_isFetchingData)
           Container(
@@ -13744,11 +14091,22 @@ class _MealPassScreenState extends State<MealPassScreen> with SingleTickerProvid
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) {
-        setState(() {
-          _now = realTime;
-        });
+      if (!mounted) return;
+      final current = realTime;
+      if (widget.mealName == 'Lunch' && current.hour >= lunchPassCutoffHour) {
+        timer.cancel();
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Lunch pass is valid until 3:00 PM only."),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
       }
+      setState(() {
+        _now = current;
+      });
     });
   }
 
@@ -14187,6 +14545,9 @@ class AdminAttendanceScreen extends StatefulWidget {
 
 class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
   bool _isFetchingData = false;
+  bool get _canViewFinancials =>
+      widget.adminPhone == null ||
+      checkAdminPermission(widget.adminPhone!, 'can_view_financials');
   @override
   void initState() {
     super.initState();
@@ -14858,7 +15219,10 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
     String dateStr =
         "${_selectedDailyDate.day.toString().padLeft(2, '0')}/${_selectedDailyDate.month.toString().padLeft(2, '0')}/${_selectedDailyDate.year}";
     void export(String format) {
-      List<String> h = ["Room", "Student Name", "Lunch", "Dinner", "Total"];
+      final bool showMoney = _canViewFinancials;
+      List<String> h = showMoney
+          ? ["Room", "Student Name", "Lunch", "Dinner", "Total"]
+          : ["Room", "Student Name", "Lunch", "Dinner"];
       List<List<String>> d = _generateDailyRows()
           .map(
             (r) => [
@@ -14866,7 +15230,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
               r['name'].toString(),
               r['l'].toString(),
               r['d'].toString(),
-              formatTenderPrice(r['total'] as num),
+              if (showMoney) formatTenderPrice(r['total'] as num),
             ],
           )
           .toList();
@@ -14958,17 +15322,23 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                "🥪 Lunch: $dailyLunchCount (₹${formatTenderPrice(dailyLunchTotal)})",
+                _canViewFinancials
+                    ? "🥪 Lunch: $dailyLunchCount (₹${formatTenderPrice(dailyLunchTotal)})"
+                    : "🥪 Lunch: $dailyLunchCount",
                 style: const TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.bold, fontSize: 11),
               ),
               Container(width: 1, height: 14, color: Colors.white24),
               Text(
-                "🍛 Dinner: $dailyDinnerCount (₹${formatTenderPrice(dailyDinnerTotal)})",
+                _canViewFinancials
+                    ? "🍛 Dinner: $dailyDinnerCount (₹${formatTenderPrice(dailyDinnerTotal)})"
+                    : "🍛 Dinner: $dailyDinnerCount",
                 style: const TextStyle(color: Color(0xFF60A5FA), fontWeight: FontWeight.bold, fontSize: 11),
               ),
               Container(width: 1, height: 14, color: Colors.white24),
               Text(
-                "💰 Total: ₹${formatTenderPrice(dailyGrandTotal)}",
+                _canViewFinancials
+                    ? "💰 Total: ₹${formatTenderPrice(dailyGrandTotal)}"
+                    : "🍽️ Dishes: ${dailyLunchCount + dailyDinnerCount}",
                 style: const TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.bold, fontSize: 11),
               ),
             ],
@@ -14977,9 +15347,9 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
         Container(
           color: brandDark,
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-          child: const Row(
+          child: Row(
             children: [
-              Expanded(
+              const Expanded(
                 flex: 2,
                 child: Text(
                   "Room",
@@ -14989,7 +15359,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
+              const Expanded(
                 flex: 3,
                 child: Text(
                   "Name",
@@ -14999,7 +15369,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
+              const Expanded(
                 flex: 1,
                 child: Text(
                   "L",
@@ -15009,7 +15379,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
+              const Expanded(
                 flex: 1,
                 child: Text(
                   "D",
@@ -15019,7 +15389,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
+              const Expanded(
                 flex: 2,
                 child: Text(
                   "Date",
@@ -15029,17 +15399,18 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
-                flex: 2,
-                child: Text(
-                  "Total",
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
+              if (_canViewFinancials)
+                const Expanded(
+                  flex: 2,
+                  child: Text(
+                    "Total",
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
@@ -15171,19 +15542,20 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                         ),
                       ),
                     ),
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        row['hasAttendance']
-                            ? "₹${formatTenderPrice(row['total'])}"
-                            : (row['isEmpty'] ? '' : '-'),
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                          color: row['total'] > 0 ? brandGreen : brandGray,
-                          fontWeight: FontWeight.bold,
+                    if (_canViewFinancials)
+                      Expanded(
+                        flex: 2,
+                        child: Text(
+                          row['hasAttendance']
+                              ? "₹${formatTenderPrice(row['total'])}"
+                              : (row['isEmpty'] ? '' : '-'),
+                          textAlign: TextAlign.right,
+                          style: TextStyle(
+                            color: row['total'] > 0 ? brandGreen : brandGray,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               );
@@ -15203,26 +15575,28 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
     for (var student in globalRegisteredStudents) {
       String monthKey =
           "${_selectedMonth.year}-${_selectedMonth.month}_${student.roomNo}_${student.name}";
-      int present = 0;
-      int absent = 0;
       int presentMeals = 0;
+      int absentMeals = 0;
       for (int d = 1; d <= daysInMonth; d++) {
         String dayKey =
             "${_selectedMonth.year}-${_selectedMonth.month}-${d}_${student.roomNo}_${student.name}";
         var rec = getAttendanceMerged(dayKey);
         if (rec != null) {
-          bool isP = rec.l == 'P' || rec.d == 'P';
-          if (isP)
-            present++;
-          else
-            absent++;
-          if (rec.l == 'P') presentMeals++;
-          if (rec.d == 'P') presentMeals++;
+          if (rec.l == 'P') {
+            presentMeals++;
+          } else if (rec.l == 'A') {
+            absentMeals++;
+          }
+          if (rec.d == 'P') {
+            presentMeals++;
+          } else if (rec.d == 'A') {
+            absentMeals++;
+          }
         }
       }
       num actual = presentMeals * globalTenderPrice;
       num payable = 0;
-      if (present == 0 && absent == 0) {
+      if (presentMeals == 0 && absentMeals == 0) {
         payable = 0;
       } else {
         payable = calculatePayableBill(presentMeals);
@@ -15245,8 +15619,10 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
       rows.add({
         'paid': paidAmt,
         'student': student,
-        'present': present,
-        'absent': absent,
+        'present': formatHalfDayCount(presentMeals),
+        'absent': formatHalfDayCount(absentMeals),
+        'presentMeals': presentMeals,
+        'absentMeals': absentMeals,
         'actual': actual,
         'payable': payable,
         'status': pStatus,
@@ -15340,7 +15716,9 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                 overflow: TextOverflow.visible,
                               ), // --- TEMPORARY EDITING BLOCK START ---
                               Text(
-                                "Month: ${_selectedMonth.month}/${_selectedMonth.year} | Payable: ₹${formatTenderPrice(currentPayable)}",
+                                _canViewFinancials
+                                    ? "Month: ${_selectedMonth.month}/${_selectedMonth.year} | Payable: ₹${formatTenderPrice(currentPayable)}"
+                                    : "Month: ${_selectedMonth.month}/${_selectedMonth.year}",
                                 style: const TextStyle(
                                   color: brandGreen,
                                   fontWeight: FontWeight.bold,
@@ -15362,9 +15740,9 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                       vertical: 8,
                       horizontal: 16,
                     ),
-                    child: const Row(
+                    child: Row(
                       children: [
-                        Expanded(
+                        const Expanded(
                           flex: 2,
                           child: Text(
                             "Date",
@@ -15374,7 +15752,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                             ),
                           ),
                         ),
-                        Expanded(
+                        const Expanded(
                           flex: 1,
                           child: Text(
                             "L",
@@ -15384,7 +15762,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                             ),
                           ),
                         ),
-                        Expanded(
+                        const Expanded(
                           flex: 1,
                           child: Text(
                             "D",
@@ -15394,17 +15772,18 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                             ),
                           ),
                         ),
-                        Expanded(
-                          flex: 2,
-                          child: Text(
-                            "Total",
-                            textAlign: TextAlign.right,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
+                        if (_canViewFinancials)
+                          const Expanded(
+                            flex: 2,
+                            child: Text(
+                              "Total",
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -15488,17 +15867,18 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                                       flex: 1,
                                       child: buildCell(h['d'], 'D'),
                                     ),
-                                    Expanded(
-                                      flex: 2,
-                                      child: Text(
-                                        "₹${formatTenderPrice(h['total'])}",
-                                        textAlign: TextAlign.right,
-                                        style: const TextStyle(
-                                          color: brandDark,
-                                          fontWeight: FontWeight.bold,
+                                    if (_canViewFinancials)
+                                      Expanded(
+                                        flex: 2,
+                                        child: Text(
+                                          "₹${formatTenderPrice(h['total'])}",
+                                          textAlign: TextAlign.right,
+                                          style: const TextStyle(
+                                            color: brandDark,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ),
-                                    ),
                                   ],
                                 ),
                               );
@@ -15521,19 +15901,17 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                           ),
                           _buildExportRow(
                             onExcel: () {
-                              List<String> h = [
-                                "Date",
-                                "Lunch",
-                                "Dinner",
-                                "Total",
-                              ];
+                              final bool showMoney = _canViewFinancials;
+                              List<String> h = showMoney
+                                  ? ["Date", "Lunch", "Dinner", "Total"]
+                                  : ["Date", "Lunch", "Dinner"];
                               List<List<String>> d = history
                                   .map(
                                     (hi) => [
                                       "${hi['day']}/${_selectedMonth.month}",
                                       hi['l'].toString(),
                                       hi['d'].toString(),
-                                      formatTenderPrice(hi['total'] as num),
+                                      if (showMoney) formatTenderPrice(hi['total'] as num),
                                     ],
                                   )
                                   .toList();
@@ -15547,19 +15925,17 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                               );
                             },
                             onPdf: () {
-                              List<String> h = [
-                                "Date",
-                                "Lunch",
-                                "Dinner",
-                                "Total",
-                              ];
+                              final bool showMoney = _canViewFinancials;
+                              List<String> h = showMoney
+                                  ? ["Date", "Lunch", "Dinner", "Total"]
+                                  : ["Date", "Lunch", "Dinner"];
                               List<List<String>> d = history
                                   .map(
                                     (hi) => [
                                       "${hi['day']}/${_selectedMonth.month}",
                                       hi['l'].toString(),
                                       hi['d'].toString(),
-                                      formatTenderPrice(hi['total'] as num),
+                                      if (showMoney) formatTenderPrice(hi['total'] as num),
                                     ],
                                   )
                                   .toList();
@@ -15586,122 +15962,8 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                             ),
                           ),
                           _buildExportRow(
-                            onExcel: () {
-                              List<String> h = [
-                                "Month",
-                                "Present",
-                                "Absent",
-                                "Actual",
-                                "Payable",
-                                "Paid",
-                                "Due",
-                              ];
-                              List<List<String>> d = [];
-                              for (int m = 1; m <= 12; m++) {
-                                String key =
-                                    "${_selectedMonth.year}-${m}_${student.roomNo}_${student.name}";
-                                num paid = globalMonthlyPaid[key] ?? 0;
-                                int p = 0;
-                                int a = 0;
-                                for (int day = 1; day <= 31; day++) {
-                                  String dKey =
-                                      "${_selectedMonth.year}-${m}-${day}_${student.roomNo}_${student.name}";
-                                  DailyRecord? rec = getAttendanceMerged(dKey);
-                                  if (rec != null) {
-                                    if (rec.l == "P")
-                                      p++;
-                                    else if (rec.l == "A")
-                                      a++;
-                                    if (rec.d == "P")
-                                      p++;
-                                    else if (rec.d == "A")
-                                      a++;
-                                  }
-                                }
-                                num actual = p * globalTenderPrice;
-                                num payable = (p == 0 && a == 0)
-                                    ? 0
-                                    : calculatePayableBill(p);
-                                num due = payable - paid;
-                                if (p > 0 || a > 0 || paid > 0) {
-                                  d.add([
-                                    m.toString(),
-                                    p.toString(),
-                                    a.toString(),
-                                    formatTenderPrice(actual),
-                                    formatTenderPrice(payable),
-                                    formatTenderPrice(paid),
-                                    formatTenderPrice(due),
-                                  ]);
-                                }
-                              }
-                              ExportService.exportReport(
-                                context: context,
-                                title:
-                                    "${student.name} - Yearly ${_selectedMonth.year}",
-                                headers: h,
-                                data: d,
-                                format: "excel",
-                              );
-                            },
-                            onPdf: () {
-                              List<String> h = [
-                                "Month",
-                                "Present",
-                                "Absent",
-                                "Actual",
-                                "Payable",
-                                "Paid",
-                                "Due",
-                              ];
-                              List<List<String>> d = [];
-                              for (int m = 1; m <= 12; m++) {
-                                String key =
-                                    "${_selectedMonth.year}-${m}_${student.roomNo}_${student.name}";
-                                num paid = globalMonthlyPaid[key] ?? 0;
-                                int p = 0;
-                                int a = 0;
-                                for (int day = 1; day <= 31; day++) {
-                                  String dKey =
-                                      "${_selectedMonth.year}-${m}-${day}_${student.roomNo}_${student.name}";
-                                  DailyRecord? rec = getAttendanceMerged(dKey);
-                                  if (rec != null) {
-                                    if (rec.l == "P")
-                                      p++;
-                                    else if (rec.l == "A")
-                                      a++;
-                                    if (rec.d == "P")
-                                      p++;
-                                    else if (rec.d == "A")
-                                      a++;
-                                  }
-                                }
-                                num actual = p * globalTenderPrice;
-                                num payable = (p == 0 && a == 0)
-                                    ? 0
-                                    : calculatePayableBill(p);
-                                num due = payable - paid;
-                                if (p > 0 || a > 0 || paid > 0) {
-                                  d.add([
-                                    m.toString(),
-                                    p.toString(),
-                                    a.toString(),
-                                    formatTenderPrice(actual),
-                                    formatTenderPrice(payable),
-                                    formatTenderPrice(paid),
-                                    formatTenderPrice(due),
-                                  ]);
-                                }
-                              }
-                              ExportService.exportReport(
-                                context: context,
-                                title:
-                                    "${student.name} - Yearly ${_selectedMonth.year}",
-                                headers: h,
-                                data: d,
-                                format: "pdf",
-                              );
-                            },
+                            onExcel: () => _exportStudentYearly(student, 'excel'),
+                            onPdf: () => _exportStudentYearly(student, 'pdf'),
                           ),
                         ],
                       ),
@@ -15714,6 +15976,57 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
           },
         );
       },
+    );
+  }
+
+  void _exportStudentYearly(RegisteredStudent student, String format) {
+    final bool showMoney = _canViewFinancials;
+    final List<String> h = showMoney
+        ? ["Month", "Present", "Absent", "Actual", "Payable", "Paid", "Due"]
+        : ["Month", "Present", "Absent"];
+    final List<List<String>> d = [];
+    for (int m = 1; m <= 12; m++) {
+      final String key = "${_selectedMonth.year}-${m}_${student.roomNo}_${student.name}";
+      final num paid = globalMonthlyPaid[key] ?? 0;
+      int p = 0;
+      int a = 0;
+      for (int day = 1; day <= 31; day++) {
+        final String dKey = "${_selectedMonth.year}-${m}-${day}_${student.roomNo}_${student.name}";
+        final DailyRecord? rec = getAttendanceMerged(dKey);
+        if (rec != null) {
+          if (rec.l == "P") {
+            p++;
+          } else if (rec.l == "A") {
+            a++;
+          }
+          if (rec.d == "P") {
+            p++;
+          } else if (rec.d == "A") {
+            a++;
+          }
+        }
+      }
+      final num actual = p * globalTenderPrice;
+      final num payable = (p == 0 && a == 0) ? 0 : calculatePayableBill(p);
+      final num due = payable - paid;
+      if (p > 0 || a > 0 || (showMoney && paid > 0)) {
+        d.add([
+          m.toString(),
+          formatHalfDayCount(p),
+          formatHalfDayCount(a),
+          if (showMoney) formatTenderPrice(actual),
+          if (showMoney) formatTenderPrice(payable),
+          if (showMoney) formatTenderPrice(paid),
+          if (showMoney) formatTenderPrice(due),
+        ]);
+      }
+    }
+    ExportService.exportReport(
+      context: context,
+      title: "${student.name} - Yearly ${_selectedMonth.year}",
+      headers: h,
+      data: d,
+      format: format,
     );
   }
 
@@ -15737,17 +16050,10 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
     String monthStr =
         "${monthNames[_selectedMonth.month]} ${_selectedMonth.year}";
     void export(String format) {
-      List<String> h = [
-        "Room",
-        "Student Name",
-        "P",
-        "A",
-        "Actual",
-        "Payable",
-        "Paid",
-        "Due",
-        "Status",
-      ];
+      final bool showMoney = _canViewFinancials;
+      List<String> h = showMoney
+          ? ["Room", "Student Name", "P", "A", "Actual", "Payable", "Paid", "Due", "Status"]
+          : ["Room", "Student Name", "P", "A"];
       List<List<String>> d = _generateMonthlyRows()
           .map(
             (r) => [
@@ -15755,11 +16061,11 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
               (r['student'] as RegisteredStudent).name,
               r['present'].toString(),
               r['absent'].toString(),
-              formatTenderPrice(r['actual'] as num),
-              formatTenderPrice(r['payable'] as num),
-              formatTenderPrice(r['paid'] as num),
-              formatTenderPrice((r['payable'] as num) - (r['paid'] as num)),
-              r['status'].toString(),
+              if (showMoney) formatTenderPrice(r['actual'] as num),
+              if (showMoney) formatTenderPrice(r['payable'] as num),
+              if (showMoney) formatTenderPrice(r['paid'] as num),
+              if (showMoney) formatTenderPrice((r['payable'] as num) - (r['paid'] as num)),
+              if (showMoney) r['status'].toString(),
             ],
           )
           .toList();
@@ -15822,39 +16128,41 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                           setState(() => _monthlySearchQuery = val),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      decoration: BoxDecoration(
-                        color: brandInputBg,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          isExpanded: true,
-                          value: _paymentFilter,
-                          items: ['All', 'Paid', 'Half Paid', 'Unpaid']
-                              .map(
-                                (s) => DropdownMenuItem(
-                                  value: s,
-                                  child: Text(
-                                    s,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
+                  if (_canViewFinancials) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          color: brandInputBg,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            isExpanded: true,
+                            value: _paymentFilter,
+                            items: ['All', 'Paid', 'Half Paid', 'Unpaid']
+                                .map(
+                                  (s) => DropdownMenuItem(
+                                    value: s,
+                                    child: Text(
+                                      s,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (val) =>
-                              setState(() => _paymentFilter = val!),
+                                )
+                                .toList(),
+                            onChanged: (val) =>
+                                setState(() => _paymentFilter = val!),
+                          ),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
               const SizedBox(height: 12),
@@ -15915,9 +16223,9 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
         Container(
           color: brandDark,
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-          child: const Row(
+          child: Row(
             children: [
-              Expanded(
+              const Expanded(
                 flex: 3,
                 child: Text(
                   "Student",
@@ -15928,7 +16236,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
+              const Expanded(
                 flex: 1,
                 child: Text(
                   "P",
@@ -15940,7 +16248,7 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
+              const Expanded(
                 flex: 1,
                 child: Text(
                   "A",
@@ -15952,54 +16260,56 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                   ),
                 ),
               ),
-              Expanded(
-                flex: 2,
-                child: Text(
-                  "Actual",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
+              if (_canViewFinancials) ...[
+                const Expanded(
+                  flex: 2,
+                  child: Text(
+                    "Actual",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                flex: 2,
-                child: Text(
-                  "Payable",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
+                const Expanded(
+                  flex: 2,
+                  child: Text(
+                    "Payable",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                flex: 2,
-                child: Text(
-                  "Paid",
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
+                const Expanded(
+                  flex: 2,
+                  child: Text(
+                    "Paid",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                flex: 2,
-                child: Text(
-                  "Due",
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
+                const Expanded(
+                  flex: 2,
+                  child: Text(
+                    "Due",
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -16077,123 +16387,125 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen> {
                           ),
                         ),
                       ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          "₹${formatTenderPrice(row['actual'])}",
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: brandDark,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
+                      if (_canViewFinancials) ...[
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            "₹${formatTenderPrice(row['actual'])}",
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: brandDark,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          "₹${formatTenderPrice(row['payable'])}",
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: brandGreen,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            "₹${formatTenderPrice(row['payable'])}",
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: brandGreen,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Align(
-                          alignment: Alignment.center,
-                          child: InkWell(
-                            onTap: () {
-                              TextEditingController amtCtrl =
-                                  TextEditingController(
-                                    text: formatTenderPrice(row['paid']),
-                                  );
-                              showDialog(
-                                context: context,
-                                builder: (ctx) {
-                                  return AlertDialog(
-                                    title: const Text("Update Payment"),
-                                    content: TextField(
-                                      controller: amtCtrl,
-                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      decoration: InputDecoration(
-                                        labelText: "Paid Amount (₹)",
-                                        filled: true,
-                                        fillColor: brandInputBg,
-                                        border: OutlineInputBorder(
-                                          borderSide: BorderSide.none,
-                                          borderRadius: BorderRadius.circular(
-                                            12,
+                        Expanded(
+                          flex: 2,
+                          child: Align(
+                            alignment: Alignment.center,
+                            child: InkWell(
+                              onTap: () {
+                                TextEditingController amtCtrl =
+                                    TextEditingController(
+                                      text: formatTenderPrice(row['paid']),
+                                    );
+                                showDialog(
+                                  context: context,
+                                  builder: (ctx) {
+                                    return AlertDialog(
+                                      title: const Text("Update Payment"),
+                                      content: TextField(
+                                        controller: amtCtrl,
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                        decoration: InputDecoration(
+                                          labelText: "Paid Amount (₹)",
+                                          filled: true,
+                                          fillColor: brandInputBg,
+                                          border: OutlineInputBorder(
+                                            borderSide: BorderSide.none,
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(ctx),
-                                        child: const Text("Cancel"),
-                                      ),
-                                      ElevatedButton(
-                                        onPressed: () async {
-                                          num? val = num.tryParse(amtCtrl.text);
-                                          if (val != null) {
-                                            setState(() {
-                                              globalMonthlyPaid[row['monthKey']] =
-                                                  val;
-                                            });
-                                            await SyncService.pushPaidTargeted(row['monthKey'], val);
-                                          }
-                                          Navigator.pop(ctx);
-                                        },
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: brandDark,
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.pop(ctx),
+                                          child: const Text("Cancel"),
                                         ),
-                                        child: const Text(
-                                          "Save",
-                                          style: TextStyle(color: Colors.white),
+                                        ElevatedButton(
+                                          onPressed: () async {
+                                            num? val = num.tryParse(amtCtrl.text);
+                                            if (val != null) {
+                                              setState(() {
+                                                globalMonthlyPaid[row['monthKey']] =
+                                                    val;
+                                              });
+                                              await SyncService.pushPaidTargeted(row['monthKey'], val);
+                                            }
+                                            Navigator.pop(ctx);
+                                          },
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: brandDark,
+                                          ),
+                                          child: const Text(
+                                            "Save",
+                                            style: TextStyle(color: Colors.white),
+                                          ),
                                         ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              );
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: brandInputBg,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                "₹${formatTenderPrice(row['paid'])}",
-                                style: TextStyle(
-                                  color: statusColor,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
+                                      ],
+                                    );
+                                  },
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: brandInputBg,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  "₹${formatTenderPrice(row['paid'])}",
+                                  style: TextStyle(
+                                    color: statusColor,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          "₹${formatTenderPrice((row['payable'] as num) - (row['paid'] as num))}",
-                          textAlign: TextAlign.right,
-                          style: const TextStyle(
-                            color: Colors.redAccent,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            "₹${formatTenderPrice((row['payable'] as num) - (row['paid'] as num))}",
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
