@@ -6703,8 +6703,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       final base64Image = "data:image/jpeg;base64,${base64Encode(bytes)}";
 
       final dio = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 25),
-        receiveTimeout: const Duration(seconds: 25),
+        connectTimeout: const Duration(seconds: 60),
+        receiveTimeout: const Duration(seconds: 60),
       ));
       final resp = await dio.post(
         '$RENDER_API_URL/upload-student-photo',
