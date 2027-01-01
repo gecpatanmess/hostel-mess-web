@@ -8102,7 +8102,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                       const SizedBox(width: 10),
                       const Expanded(
                         child: Text(
-                          "તમે તમારો પ્રોફાઇલ ફોટો ☰ મેનુમાં જઈને પ્રોફાઇલ પર ક્લિક કરીને અપલોડ અને ક્રોપ કરી શકો છો.",
+                          "You can upload and crop your profile photo by opening the ☰ menu and tapping on your profile.",
                           style: TextStyle(
                             color: Colors.red,
                             fontSize: 12.5,
